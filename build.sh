@@ -5,6 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Basic-auth credential: generated once, kept local (gitignored), baked into
+# the image. Print it here whenever a fresh one is created.
+if [ ! -f etc/nginx/.htpasswd ]; then
+  PW=$(openssl rand -base64 12)
+  printf 'ytv:%s\n' "$(openssl passwd -apr1 "$PW")" > etc/nginx/.htpasswd
+  echo "NEW BASIC-AUTH PASSWORD (user 'ytv'): $PW"
+fi
+
 rm -f layer.tar
 gtar --owner=0 --group=0 --numeric-owner -cf layer.tar etc
 

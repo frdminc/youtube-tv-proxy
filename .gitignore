@@ -1,0 +1,3 @@
+# Baked into the image at build time, never committed (public repo).
+etc/nginx/.htpasswd
+layer.tar
