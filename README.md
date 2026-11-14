@@ -5,7 +5,7 @@ usable from any browser — built for the Echo Show 8 (3rd gen), whose Fire OS
 has ADB/sideload patched out, via its Silk browser.
 
 Deployed on Hyades as microVM `djbclark-ytv`:
-`https://djbclark-ytv.sipb.cloud` → container port 8080 → `https://www.youtube.com`.
+`https://ytv.sipb.cloud` → container port 8080 → `https://www.youtube.com`.
 
 ## Status (2026-11-14)
 
@@ -48,6 +48,22 @@ directly from `*.googlevideo.com`. The proxy carries only HTML/JS/API traffic.
 Deliberately not rewritten: bare `youtube.com` strings — the on-screen
 `youtube.com/activate` pairing instructions must stay valid for the phone side.
 
+## Security
+
+- **Allowlist is spoof-proof** (verified 2026-11-14): the Caddy edge replaces
+  client-supplied `X-Forwarded-For` with the real client address — forged
+  headers (in-range, out-of-range, chained) all still resolve to the real IP
+  in `/echo`, so `18.0.0.0/11` cannot be bypassed by header forgery.
+- **No Google-account exposure**: the proxy is a dumb pipe. Signing in pairs
+  phone ↔ Google directly (`yt.be/activate`); credentials never transit the
+  proxy, and the resulting lounge token is YouTube-scoped — not Gmail/Drive.
+  Session cookies live in the client browser (domains rewritten to
+  `ytv.sipb.cloud`), never on the proxy; nginx access logs record the request
+  line only, not Cookie headers. A stranger admitted by the IP filter gets
+  their own guest session — they cannot reach anyone else's.
+- Basic auth deliberately omitted (djbclark: "IP address ranges would be
+  enough"); trivial to add (`auth_basic`) if MIT-wide freeloading matters.
+
 ## Build and deploy
 
 ```bash
@@ -61,6 +77,17 @@ First-time creation was:
 `hyades create djbclark-ytv forgejo.mit.edu/djbclark/youtube-tv-proxy 8080 && hyades start djbclark-ytv`
 — note the account's 10-microVM quota; `get` was retired (with its volumes) to make room.
 
+Naming and the deploy gotcha learned 2026-11-14:
+
+- Public subdomain is `ytv.sipb.cloud` (ports key `ytv`); the microVM itself
+  is still named `djbclark-ytv`. The console enforces global subdomain
+  uniqueness across all Hyades users — a claim fails if anyone holds the name,
+  so `ytv` being accepted proves it was free and is now reserved.
+- `hyades restart` does **not** re-pull the image tag; after `./build.sh`,
+  run `hyades update djbclark-ytv` (a plain restart served the stale image
+  during the rename). Edge change (setconf ports key) alone is not enough
+  either — cookie/sub_filter hostnames are baked into the image.
+
 Config syntax can be checked without Hyades:
 
 ```bash
@@ -71,7 +98,7 @@ gtar -c etc | env -u HTTPS_PROXY -u https_proxy podman --connection hyades-podma
 
 ## Use on the Echo Show 8
 
-Open Silk → `https://djbclark-ytv.sipb.cloud/tv` → Silk menu → Add bookmark.
+Open Silk → `https://ytv.sipb.cloud/tv` → Silk menu → Add bookmark.
 Leave Silk's "desktop mode" off; the proxy supplies the TV UA itself.
 
 ## Known unknowns
