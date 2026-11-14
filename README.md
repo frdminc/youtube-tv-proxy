@@ -15,8 +15,10 @@ Deployed and validated end-to-end:
   desktop-UA client; `www.youtube.com` fully rewritten in bodies).
 - Allowlist works: the Caddy edge's `X-Forwarded-For` is restored via
   `ngx_http_realip_module` (`/echo` shows the real client address), and only
-  `18.0.0.0/11` is allowed — the netblock djbclark's connection egresses from
-  (whois of 18.25.134.227). MITnet-wide (18.0.0.0/8) was considered and
+  two ranges are allowed: `18.0.0.0/11` (MIT campus — djbclark's Mac egresses
+  via a MITnet tailscale exit node; whois of 18.25.134.227) and `74.96.0.0/12`
+  (Verizon Business VIS-BLOCK — the home Wi-Fi ISP the Echo Show 8 egresses
+  from; whois of 74.104.165.178). MITnet-wide (18.0.0.0/8) was considered and
   deliberately scratched.
 - Leanback SPA boots, renders, and issues real Lounge pairing codes via
   `yt.be/activate` (left un-rewritten on purpose — must stay true on the
@@ -53,7 +55,8 @@ Deliberately not rewritten: bare `youtube.com` strings — the on-screen
 - **Allowlist is spoof-proof** (verified 2026-11-14): the Caddy edge replaces
   client-supplied `X-Forwarded-For` with the real client address — forged
   headers (in-range, out-of-range, chained) all still resolve to the real IP
-  in `/echo`, so `18.0.0.0/11` cannot be bypassed by header forgery.
+  in `/echo`, so the allowlist (`18.0.0.0/11`, `74.96.0.0/12`) cannot be
+  bypassed by header forgery.
 - **No Google-account exposure**: the proxy is a dumb pipe. Signing in pairs
   phone ↔ Google directly (`yt.be/activate`); credentials never transit the
   proxy, and the resulting lounge token is YouTube-scoped — not Gmail/Drive.
