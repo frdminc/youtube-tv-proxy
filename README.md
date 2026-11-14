@@ -7,6 +7,27 @@ has ADB/sideload patched out, via its Silk browser.
 Deployed on Hyades as microVM `djbclark-ytv`:
 `https://djbclark-ytv.sipb.cloud` → container port 8080 → `https://www.youtube.com`.
 
+## Status (2026-11-14)
+
+Deployed and validated end-to-end:
+
+- TV UA rewrite confirmed server-side (TV-specific cookies served through a
+  desktop-UA client; `www.youtube.com` fully rewritten in bodies).
+- Allowlist works: the Caddy edge's `X-Forwarded-For` is restored via
+  `ngx_http_realip_module` (`/echo` shows the real client address), and only
+  `18.0.0.0/11` is allowed — the netblock djbclark's connection egresses from
+  (whois of 18.25.134.227). MITnet-wide (18.0.0.0/8) was considered and
+  deliberately scratched.
+- Leanback SPA boots, renders, and issues real Lounge pairing codes via
+  `yt.be/activate` (left un-rewritten on purpose — must stay true on the
+  phone side). "Watch as guest" also offered by the app.
+- `nginx -t` clean via the remote podman host; startup log warning-free
+  (`text/html` dropped from `sub_filter_types` — implicit there).
+
+Known unknowns, testable only on the device: Silk Widevine/EME for DRM'd
+streams; googlevideo IP-binding to the proxy egress (API via MIT, video
+fetch from home).
+
 ## How it works
 
 YouTube serves the TV UI purely on the incoming `User-Agent`, so nginx rewrites
@@ -34,8 +55,11 @@ Deliberately not rewritten: bare `youtube.com` strings — the on-screen
 ~/src/sipb-agent-skills/skills/hyades-docker/scripts/hyades update djbclark-ytv
 ```
 
+Commits publish via `git-forgejo -C ~/src/youtube-tv-proxy push origin master`
+(`git-commit-own` commits but its plain `git push` cannot authenticate by design).
 First-time creation was:
-`hyades create djbclark-ytv forgejo.mit.edu/djbclark/youtube-tv-proxy 8080 && hyades start djbclark-ytv`.
+`hyades create djbclark-ytv forgejo.mit.edu/djbclark/youtube-tv-proxy 8080 && hyades start djbclark-ytv`
+— note the account's 10-microVM quota; `get` was retired (with its volumes) to make room.
 
 Config syntax can be checked without Hyades:
 
