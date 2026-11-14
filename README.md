@@ -90,6 +90,16 @@ Naming and the deploy gotcha learned 2026-11-14:
   run `hyades update djbclark-ytv` (a plain restart served the stale image
   during the rename). Edge change (setconf ports key) alone is not enough
   either — cookie/sub_filter hostnames are baked into the image.
+- **Why no custom port** (djbclark's decision, 2026-11-14): Hyades has two
+  port systems. The shared pool is `exposeports` only — raw TCP on the host,
+  reserved under `/srv/ports`, fails if another user holds it (verified:
+  `get`'s old 14719 went closed when that VM was deleted). This site uses
+  the other system: the Caddy edge on 443 routing by subdomain, where the
+  unique, collision-checked identifier is the subdomain itself. HTTPS on a
+  custom `*.sipb.cloud` port is not mintable by users (certs live with the
+  edge), and plain-HTTP `exposeports` would break `__Secure-*` cookies.
+  All `*.sipb.cloud` names resolve to one host IP (18.4.60.84); only 80/443
+  answer there.
 
 Config syntax can be checked without Hyades:
 
