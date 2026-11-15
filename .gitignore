@@ -1,3 +1,4 @@
 # Baked into the image at build time, never committed (public repo).
 etc/nginx/.htpasswd
+app/gate_hash.txt
 layer.tar
