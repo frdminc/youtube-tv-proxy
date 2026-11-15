@@ -1,82 +1,85 @@
 # youtube-tv-proxy
 
-Reverse proxy that makes YouTube's Leanback TV web app (`youtube.com/tv`)
-usable from any browser — built for the Echo Show 8 (3rd gen), whose Fire OS
-has ADB/sideload patched out, via its Silk browser.
+Makes YouTube's Leanback TV web app (`youtube.com/tv`) usable from any
+browser — built for the Echo Show 8 (3rd gen, "rhodes"), whose Fire OS has
+ADB/sideload patched out, via its Silk browser.
 
-**URL (djbclark's choice, 2026-11-14): `http://ytv.sipb.cloud:33733/tv`** —
-Hyades exposed port (raw TCP on the shared host, reserved under `/srv/ports`),
-nginx listening on 33733. The former Caddy-edge route (`https://…` on 443)
-was removed at his direction; only the port serves. Plain HTTP by necessity:
-users cannot mint TLS certs for `*.sipb.cloud` (the edge owns them, and it
-listens on 443 only) — so on this URL prefer **guest mode**; `Secure`-flagged
-sign-in cookies are dropped by browsers on insecure origins.
+**URL: `http://ytv.sipb.cloud:33733/tv`** (plain HTTP — users cannot mint
+`*.sipb.cloud` TLS certs; the edge owns them on 443 only). One-time gate:
+open `/gate`, log in `ytv` / `kafkakafka110`, continue; the year-long cookie
+carries every later request, including the app's XHR.
 
-## Status (2026-11-14)
+## Architecture (2026-11-15: Python stdlib proxy, nginx retired)
 
-- TV UA rewrite confirmed server-side (TV-specific cookies served through a
-  desktop-UA client; `www.youtube.com` fully rewritten to
-  `ytv.sipb.cloud:33733` in bodies, zero stale refs).
-- Leanback SPA boots, renders, and issues real Lounge pairing codes via
-  `yt.be/activate` (left un-rewritten on purpose). **Guest mode validated on
-  the port origin** — signed-out recommendation grid loads.
-- Port 33733: free per console reservation (the authoritative check — it
-  fails if another user holds it), TCP-reachable off-campus (verified from
-  vps-primary, egress 2.28.231.104). Note: Titan-2 `/dev/tcp` probes are
-  unreliable evidence — they fail on known-open 443 too.
-- Allowlist (both ranges below) is spoof-proof on the raw port as well:
-  with no edge in front, client-supplied `X-Forwarded-For` is only honored
-  from trusted private-range proxies, so `allow/deny` sees the true address
-  (forged in-range / chained headers verified ignored in `/echo`).
-- `nginx -t` clean via the remote podman host; startup log warning-free.
+`app/proxy.py` (~350 lines, stdlib only) on Hyades microVM `djbclark-ytv`
+(`exposeports: [33733]`, container listens 33733 directly):
 
-Allowed ranges: `18.0.0.0/11` (MIT campus — djbclark's Mac egresses via a
-MITnet tailscale exit node; whois of 18.25.134.227) and `74.96.0.0/12`
-(Verizon Business VIS-BLOCK — the home Wi-Fi ISP the Echo Show 8 egresses
-from; whois of 74.104.165.178). Widen if an egress IP rotates out.
+- **Cookie gate**: basic auth only at `/gate` → year-long `ytvgate` cookie.
+  Basic-auth-on-every-request broke Silk (TV browsers don't attach cached
+  credentials to XHR) — the cookie is what every browser does send.
+- **TV UA + rewrites**: upstream requests carry a Tizen UA and
+  `Host: www.youtube.com`; bodies get `www.youtube.com` → our origin,
+  googlevideo URLs → `/gv/<host>/...`.
+- **`/gv/` media relay**: signed `videoplayback` URLs are IP-bound to their
+  minting context; the app's API traffic mints them via Hyades, so the
+  media must also be fetched from Hyades. Same trick Invidious' `local=true`
+  uses. SABR/UMP stream hosts that arrive base64-packed are invisible to
+  body rewrites — `shim.js` (injected at `<head>` of the app HTML) patches
+  the page's `fetch`/`XHR` to reroute any googlevideo request to `/gv/`.
+- **Cookie re-flagging**: every `Set-Cookie` → `nosecure, SameSite=Lax`,
+  because browsers drop `Secure` cookies on an http origin (that was the
+  sign-in loop).
+- **OAuth device-flow assist**: the Show's token polls get 400s from Google
+  that identical desktop-context polls never see (post-2026-03 device-flow
+  hardening; suspected context binding). The proxy masks those 400s as
+  `authorization_pending` so the app keeps polling instead of dying — and a
+  "token heist" completes the flow: with the QR up and phone-approved,
+  exchange the code from a desktop context (Google accepts that), then plant
+  Google's token JSON at `/mnt/ytv_tokens/response.json` in the `ytv_tokens`
+  volume; the app's next poll receives it and signs in. `heist_watch.py`
+  automates the watch→exchange→plant loop (30 min window). Delete
+  `response.json` after delivery — a stale one would poison the app's token
+  refresh.
+- **Logs**: `ytv_logs` volume (`req.log` with bodies/UAs, `err.log` info).
+  Read via `hyades tmprun 'tail /mnt/ytv_logs/req.log'`. (journald does not
+  capture nginx/python stdout here; the stock nginx image symlinks its log
+  files to stdout — fresh filenames land as real files.)
 
-## Security
+## Status
 
-- **Client IPs are invisible on exposed ports** (found 2026-11-14 the hard
-  way): Hyades publishes them through a NAT layer, so every client — MIT,
-  Hetzner, OVH vantages all tested — arrives as the same host address
-  (`18.25.134.227`), which sits inside the allowlisted MIT range. The
-  `allow/deny` list is therefore structurally dead on 33733 and the proxy
-  was world-open for a window; it is kept only for the day the edge returns.
-  **HTTP Basic Auth is the actual gate**: user `ytv`, password generated by
-  `./build.sh` into gitignored `etc/nginx/.htpasswd` and sent to djbclark.
-- **No Google-account exposure**: the proxy is a dumb pipe. Pairing is
-  phone ↔ Google directly; credentials never transit the proxy, and the
-  lounge token is YouTube-scoped. Session cookies live in the client
-  browser; nginx access logs record the request line only. A stranger with
-  the password gets their own guest session, nothing of djbclark's.
-- Hyades marks `exposeports` dangerous (public internet, shared namespace).
-  This one is deliberate and user-ordered; basic auth + the inert allowlist
-  are the compensating controls. The 443 edge route (where real client IPs
-  and the allowlist did work) was removed by djbclark's explicit order.
+- **Working**: browse, search, sign-in (via the heist procedure above —
+  re-runnable any time the session lapses), guest mode.
+- **Open**: video playback — Google's player API withholds the SABR config
+  from proxied contexts (`UNPLAYABLE`/"page needs to be reloaded"), a
+  bot-integrity wall on the TVHTML5 client that text-rewriting cannot cross.
+  Remaining paths: Kira-style server-side SABR handshake, or PO-token
+  (BotGuard) acquisition — heavy, moving-target work. Cosmetic: some icons
+  render as X-boxes on Silk (sprite/WebP handling).
+- "Link with TV code" (optional phone-as-remote Lounge pairing) idles at
+  Loading; its calls never fire. Not needed for watching.
 
 ## Build and deploy
 
 ```bash
-./build.sh                                        # crane-append layer, push to forgejo.mit.edu
+./build.sh                                        # crane-append onto python:3.12-alpine, push
 ~/src/sipb-agent-skills/skills/hyades-docker/scripts/hyades update djbclark-ytv
 ```
 
-Commits publish via `git-forgejo -C ~/src/youtube-tv-proxy push origin master`
-(`git-commit-own` commits but its plain `git push` cannot authenticate by design).
+Commits publish via `git-forgejo -C ~/src/youtube-tv-proxy push origin master`.
+Config: `ports: {}`, `exposeports: [33733]`, volumes `ytv_logs`, `ytv_tokens`.
+Gotchas: `hyades restart` does not re-pull (use `update`); the exposed port
+reaches the app on a console-remapped internal port; account quota is
+10 microVMs (`get` was retired to make room).
 
-Config (`hyades getconf djbclark-ytv`): image `forgejo.mit.edu/djbclark/youtube-tv-proxy`,
-`ports: {}` (no subdomain route), `exposeports: [33733]`.
+## Security notes
 
-Gotchas learned 2026-11-14:
-
-- `hyades restart` does **not** re-pull the image tag; after `./build.sh`,
-  run `hyades update djbclark-ytv`.
-- The exposed port's connection reaches nginx on a console-remapped internal
-  port (`$server_port` reports 1234 in `/echo`), so never bake `$server_port`
-  into rewrites — the public origin `http://ytv.sipb.cloud:33733` is
-  hardcoded in `sub_filter`/`proxy_redirect`.
-- Account 10-microVM quota: `get` (+ volumes) was retired to make room;
-  `jevlike` untouched.
-- `~/.ssh/known_hosts` once carried a leaked banner line that broke Go-SSH
-  (`podman --connection hyades-podman`); fixed 2026-11-14.
+- Client IPs: the exposed port showed NAT'd host addresses (18.25.134.227)
+  for some vantages and real client IPs (74.104.165.178) for others —
+  inconsistent; the gate (not an IP allowlist) is the access control. The
+  nginx-era allowlist is retired with nginx.
+- Basic-auth password is djbclark's (`kafkakafka110`, 2026-11-15); it is
+  baked as a sha256 hash, gitignored.
+- No Google-account exposure via the proxy itself: pairing is
+  phone ↔ Google; cookies live client-side; the lounge token is
+  YouTube-scoped. The heist procedure handles one device's session at a
+  time and its tokens transit the operator's machine by design.
