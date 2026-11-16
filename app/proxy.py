@@ -249,8 +249,21 @@ class Handler(BaseHTTPRequestHandler):
 
         # stream (media/UMP/anything else): close-delimited, no buffering
         if "oauth" in path_q or "lounge" in path_q.lower():
-            log("%s AUTH-RSP %s -> %d" % (self.client_address[0],
-                                          path_q[:70], status))
+            # OAuth responses are small JSON — buffer to log the body.
+            data = resp.read()
+            conn.close()
+            log("%s AUTH-RSP %s -> %d body=%r"
+                % (self.client_address[0], path_q[:70], status, data[:300]))
+            self.send_response(status)
+            self.send_header("Content-Type",
+                             resp.getheader("Content-Type")
+                             or "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            self.close_connection = True
+            return
         self.send_response(status)
         for name in ("Content-Type", "Cache-Control", "Content-Range",
                      "Accept-Ranges", "ETag", "Last-Modified", "Vary",
