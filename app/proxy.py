@@ -284,6 +284,96 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- routing ---------------------------------------------------------
 
+    def websocket_tunnel(self, target_host, path_q):
+        """Relay a WebSocket handshake + stream to an upstream youtube host.
+
+        Google rejects Lounge WebSockets whose Origin is not a youtube.com
+        origin, so the browser reaches them via ws://OURORIGIN/ws/<host>/…
+        and we re-handshake upstream with forged Origin/UA, then blind-pipe
+        both directions (WebSocket frames pass through untouched).
+        """
+        import socket
+
+        fwd = []
+        for name, value in self.headers.items():
+            low = name.lower()
+            if low in ("host", "origin", "connection", "upgrade",
+                       "referer", "user-agent", "cookie"):
+                continue
+            fwd.append((name, value))
+        upstream = socket.create_connection((target_host, 443), timeout=30)
+        tls = SSL_CTX.wrap_socket(upstream, server_hostname=target_host)
+        lines = ["GET %s HTTP/1.1" % path_q,
+                 "Host: %s" % target_host,
+                 "Upgrade: websocket",
+                 "Connection: Upgrade",
+                 "Origin: https://%s" % target_host,
+                 "Referer: https://www.youtube.com/",
+                 "User-Agent: %s" % TV_UA]
+        for name, value in fwd:
+            if name.lower().startswith("sec-websocket-"):
+                lines.append("%s: %s" % (name, value))
+        lines.append("\r\n")
+        tls.sendall("\r\n".join(lines).encode())
+
+        # Read the upstream handshake response head
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = tls.recv(4096)
+            if not chunk:
+                break
+            head += chunk
+        head_part, _, rest = head.partition(b"\r\n\r\n")
+        status_line = head_part.split(b"\r\n")[0]
+
+        self.send_response_only(101 if b" 101 " in status_line + b" "
+                                else int(status_line.split(b" ")[1]))
+        for hl in head_part.split(b"\r\n")[1:]:
+            hl_low = hl.lower()
+            if hl_low.startswith(b"connection") or hl_low.startswith(
+                    b"transfer-encoding") or hl_low.startswith(
+                    b"content-length"):
+                continue
+            self.send_header(hl.split(b":", 1)[0].decode("latin-1").strip(),
+                             hl.split(b":", 1)[1].decode("latin-1").strip())
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if rest:
+            try:
+                self.wfile.write(rest)
+            except OSError:
+                tls.close()
+                self.close_connection = True
+                return
+        self.wfile.flush()
+        self.close_connection = True
+
+        def pump(src, dst):
+            try:
+                while True:
+                    data = src.recv(65536)
+                    if not data:
+                        break
+                    dst.sendall(data)
+            except OSError:
+                pass
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+        t = threading.Thread(target=pump, args=(self.connection, tls),
+                             daemon=True)
+        t.start()
+        pump(tls, self.connection)
+        t.join(timeout=5)
+        try:
+            tls.close()
+        except OSError:
+            pass
+        log("%s WS %s%s closed" % (self.client_address[0], target_host,
+                                   path_q[:60]))
+
     def route(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
@@ -343,6 +433,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if not self.has_gate_cookie():
             return self.redirect("/gate")
+
+        if (self.headers.get("Upgrade") or "").lower() == "websocket" \
+                and path.startswith("/ws/"):
+            segs = path[len("/ws/"):].split("/", 1)
+            target_host = segs[0]
+            rest = "/" + (segs[1] if len(segs) > 1 else "")
+            path_q_ws = rest + (("?" + query) if query else "")
+            return self.websocket_tunnel(target_host, path_q_ws)
 
         if path == "/o/oauth2/token":
             if os.path.exists(TOKEN_FILE):

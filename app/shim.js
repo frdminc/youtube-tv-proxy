@@ -44,4 +44,28 @@
       return ox.apply(this, args);
     };
   }
+
+  // WebSocket: YouTube Lounge/WebSocket endpoints (wss://*.youtube.com)
+  // reject non-youtube Origins outright, which froze the phone-remote
+  // pairing at Loading. Reroute them to our origin; the proxy tunnels
+  // /ws/<host>/<path> upstream with a youtube Origin.
+  var OW = window.WebSocket;
+  if (OW) {
+    var YT_WS = /(?:^|\.)youtube\.com$/i;
+    window.WebSocket = function (url, protos) {
+      try {
+        var u = new URL(url, location.origin);
+        if (YT_WS.test(u.hostname)) {
+          var nu = location.origin + "/ws/" + u.hostname + u.pathname + u.search;
+          return protos === undefined ? new OW(nu) : new OW(nu, protos);
+        }
+      } catch (e) {}
+      return protos === undefined ? new OW(url) : new OW(url, protos);
+    };
+    window.WebSocket.prototype = OW.prototype;
+    window.WebSocket.CONNECTING = 0;
+    window.WebSocket.OPEN = 1;
+    window.WebSocket.CLOSING = 2;
+    window.WebSocket.CLOSED = 3;
+  }
 })();
