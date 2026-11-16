@@ -212,6 +212,11 @@ class Handler(BaseHTTPRequestHandler):
     def proxy(self, host, path_q, mask_400_pending=False, rewrite=True):
         """Relay this request to https://host/path_q, streaming media."""
         body = self.read_body_all()
+        # Full visibility on auth/lounge traffic (these decide sign-in).
+        if "oauth" in path_q or "lounge" in path_q.lower():
+            log("%s AUTH-REQ %s %s body=%r"
+                % (self.client_address[0], self.command, path_q[:70],
+                   body[:400]))
         try:
             conn = http.client.HTTPSConnection(host, timeout=600,
                                                context=SSL_CTX)
@@ -243,6 +248,9 @@ class Handler(BaseHTTPRequestHandler):
             return resp, conn
 
         # stream (media/UMP/anything else): close-delimited, no buffering
+        if "oauth" in path_q or "lounge" in path_q.lower():
+            log("%s AUTH-RSP %s -> %d" % (self.client_address[0],
+                                          path_q[:70], status))
         self.send_response(status)
         for name in ("Content-Type", "Cache-Control", "Content-Range",
                      "Accept-Ranges", "ETag", "Last-Modified", "Vary",
