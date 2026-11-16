@@ -502,7 +502,16 @@ def main():
     port = int(os.environ.get("PORT", "33733"))
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     httpd.daemon_threads = True
-    log("ytv proxy listening on %d" % port)
+    # Self-signed TLS on the exposed port (djbclark's call 2026-11-16: the
+    # Show accepts the bad cert). TLS=0 reverts to plain HTTP.
+    if os.environ.get("TLS", "1") == "1":
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(os.environ.get("CERT", "/app/cert.pem"),
+                            os.environ.get("KEY", "/app/key.pem"))
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        log("ytv proxy listening on %d (TLS, self-signed)" % port)
+    else:
+        log("ytv proxy listening on %d (plain HTTP)" % port)
     httpd.serve_forever()
 
 

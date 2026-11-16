@@ -4,3 +4,5 @@ app/gate_hash.txt
 layer.tar
 app/__pycache__/
 __pycache__/
+app/cert.pem
+app/key.pem

@@ -14,6 +14,16 @@ EOF
 )
 python3 -c "import hashlib; print(hashlib.sha256(b'$PW').hexdigest())" > app/gate_hash.txt
 
+# Self-signed TLS cert (gitignored; regenerated if absent).
+if [ ! -f app/cert.pem ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+    -keyout app/key.pem -out app/cert.pem \
+    -subj "/CN=ytv.sipb.cloud" \
+    -addext "subjectAltName=DNS:ytv.sipb.cloud,DNS:*.sipb.cloud,IP:18.4.60.84" \
+    >/dev/null 2>&1
+  echo "generated self-signed cert for ytv.sipb.cloud"
+fi
+
 rm -f layer.tar
 gtar --owner=0 --group=0 --numeric-owner -cf layer.tar app
 
