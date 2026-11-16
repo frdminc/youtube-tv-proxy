@@ -83,3 +83,10 @@ reaches the app on a console-remapped internal port; account quota is
   phone ↔ Google; cookies live client-side; the lounge token is
   YouTube-scoped. The heist procedure handles one device's session at a
   time and its tokens transit the operator's machine by design.
+
+## Ops gotcha: DNS wedge after deploy (2026-11-16)
+
+If `/tv` hangs 30 s+ while `/healthz` responds instantly, the microVM's DNS
+forwarder (pasta) wedged during the `hyades update` restart. A second
+`hyades restart djbclark-ytv` unwedges it. Signature: healthz instant,
+everything upstream-dependent hangs until the 600 s upstream timeout.
