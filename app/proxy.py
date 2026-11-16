@@ -192,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         h = {"Host": host, "User-Agent": TV_UA,
              "Accept-Encoding": "identity", "Connection": "close"}
         for src in ("Content-Type", "Range", "Accept", "Accept-Language",
+                    "Authorization",
                     "X-Goog-Api-Key", "X-Goog-Visitor-Id", "X-Origin",
                     "X-Youtube-Client-Name", "X-Youtube-Client-Version",
                     "X-YouTube-Client-Name", "X-YouTube-Client-Version"):
