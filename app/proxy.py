@@ -245,6 +245,22 @@ class Handler(BaseHTTPRequestHandler):
         if rewrite and any(t in ctype for t in REWRITE_TYPES):
             data = rewrite_body(resp.read(), ctype)
             conn.close()
+            if "/youtubei/v1/player" in path_q:
+                try:
+                    import json as _json
+                    parsed = _json.loads(data)
+                    ps = parsed.get("playabilityStatus", {})
+                    sd = parsed.get("streamingData", {})
+                    log("%s PLAYER %s -> status=%s reason=%r "
+                        "streamingData_keys=%s formats=%s"
+                        % (self.client_address[0], path_q[:60],
+                           ps.get("status"), str(ps.get("reason"))[:80],
+                           list(sd.keys()),
+                           len(sd.get("formats", []))
+                           + len(sd.get("adaptiveFormats", []))))
+                except Exception as e:
+                    log("%s PLAYER %s parse-err %s"
+                        % (self.client_address[0], path_q[:60], e))
             self.send_rewritten(status, resp, ctype, data)
             return resp, conn
 
