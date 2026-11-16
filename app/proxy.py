@@ -229,7 +229,8 @@ class Handler(BaseHTTPRequestHandler):
         if mask_400_pending and status == 400:
             resp.read()
             conn.close()
-            log("%s %s -> mask400" % (self.client_address[0], path_q[:60]))
+            log("%s %s -> mask400 body=%r"
+                % (self.client_address[0], path_q[:60], body[:300]))
             self.send_bytes(200, "application/json",
                             b'{"error": "authorization_pending",'
                             b' "error_description": "Precondition Required"}')

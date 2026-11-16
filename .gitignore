@@ -2,3 +2,5 @@
 etc/nginx/.htpasswd
 app/gate_hash.txt
 layer.tar
+app/__pycache__/
+__pycache__/
