@@ -51,7 +51,9 @@
   // /ws/<host>/<path> upstream with a youtube Origin.
   var OW = window.WebSocket;
   if (OW) {
-    var YT_WS = /(?:^|\.)youtube\.com$/i;
+    // Lounge live-channel runs on web-channel-*.googlevideo.com as well as
+    // *.youtube.com — both reject non-youtube Origins at the handshake.
+    var YT_WS = /(?:^|\.)(?:youtube\.com|googlevideo\.com)$/i;
     window.WebSocket = function (url, protos) {
       try {
         var u = new URL(url, location.origin);
