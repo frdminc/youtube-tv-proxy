@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ytv front proxy (replaces the nginx config pile).
 
-One process, stdlib only. Serves http://ytv.sipb.cloud:33733:
+One process, stdlib only. Serves https://ytv.sipb.cloud:33733 (http when TLS=0):
 
   - cookie gate (basic auth at /gate once, year-long cookie)
   - youtube.com reverse proxy with TV UA + host rewrites in bodies
@@ -25,7 +25,11 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PUB = "http://ytv.sipb.cloud:33733"
+# The public origin must match what the listener really speaks: rewritten
+# googlevideo/youtube URLs on an https page may not point at http:// (blocked
+# as mixed content, and the TLS port does not answer plain HTTP anyway).
+TLS_ON = os.environ.get("TLS", "1") == "1"
+PUB = ("https" if TLS_ON else "http") + "://ytv.sipb.cloud:33733"
 PUB_B = PUB.encode()
 PUB_HOSTONLY = b"ytv.sipb.cloud:33733"
 
@@ -61,6 +65,19 @@ STRIP_RES_HEADERS = ("content-security-policy",
                      "proxy-connection", "te", "trailer")
 
 SSL_CTX = ssl.create_default_context()
+
+# Hosts the relay endpoints may reach. /gv/ and /ws/ take the host from the
+# URL path, so without a suffix allowlist they relay to any hostname.
+GV_SUFFIXES = ("googlevideo.com",)
+WS_SUFFIXES = ("youtube.com", "googlevideo.com")
+_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9.\-]*[a-z0-9])?$")
+
+
+def host_allowed(host, suffixes):
+    host = (host or "").lower()
+    if not _HOST_RE.match(host) or ".." in host:
+        return False
+    return any(host == s or host.endswith("." + s) for s in suffixes)
 
 _log_lock = threading.Lock()
 
@@ -188,17 +205,41 @@ class Handler(BaseHTTPRequestHandler):
     def read_body_all(self):
         return b"".join(self.read_body_stream())
 
+    def upstream_cookie(self):
+        """The browser's Cookie header minus our own gate cookie (which is
+        the gate secret and must never reach Google)."""
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return None
+        keep = []
+        for c in raw.split(";"):
+            c = c.strip()
+            if c and c.split("=", 1)[0].strip() != GATE_COOKIE_NAME:
+                keep.append(c)
+        return "; ".join(keep) or None
+
     def upstream_headers(self, host, extra=()):
         h = {"Host": host, "User-Agent": TV_UA,
              "Accept-Encoding": "identity", "Connection": "close"}
-        for src in ("Content-Type", "Range", "Accept", "Accept-Language",
-                    "Authorization",
-                    "X-Goog-Api-Key", "X-Goog-Visitor-Id", "X-Origin",
-                    "X-Youtube-Client-Name", "X-Youtube-Client-Version",
-                    "X-YouTube-Client-Name", "X-YouTube-Client-Version"):
+        names = ["Content-Type", "Range", "Accept", "Accept-Language",
+                 "Authorization", "X-Origin"]
+        # Client-context headers: forward by prefix, not a fixed list (a fixed
+        # list dropping Authorization caused the 2026-11 sign-in outage).
+        names += [n for n in self.headers.keys()
+                  if n.lower().startswith(("x-goog-", "x-youtube-"))]
+        for src in names:
             v = self.headers.get(src)
-            if v:
-                h[src] = v
+            if not v:
+                continue
+            # Only an OAuth Bearer token belongs to Google; a Basic gate
+            # credential cached by the browser must not be passed on.
+            if src == "Authorization" and not v.lower().startswith("bearer "):
+                continue
+            h[src] = v
+        if not host.endswith("googlevideo.com"):
+            ck = self.upstream_cookie()
+            if ck:
+                h["Cookie"] = ck
         if host.endswith("googlevideo.com"):
             h["Referer"] = "https://www.youtube.com/"
             h["Origin"] = "https://www.youtube.com"
@@ -251,13 +292,20 @@ class Handler(BaseHTTPRequestHandler):
                     parsed = _json.loads(data)
                     ps = parsed.get("playabilityStatus", {})
                     sd = parsed.get("streamingData", {})
+                    fmts = (sd.get("formats", [])
+                            + sd.get("adaptiveFormats", []))
                     log("%s PLAYER %s -> status=%s reason=%r "
-                        "streamingData_keys=%s formats=%s"
+                        "streamingData_keys=%s formats=%s drm=%d sabr=%s "
+                        "cookie_fwd=%s bearer_fwd=%s"
                         % (self.client_address[0], path_q[:60],
                            ps.get("status"), str(ps.get("reason"))[:80],
-                           list(sd.keys()),
-                           len(sd.get("formats", []))
-                           + len(sd.get("adaptiveFormats", []))))
+                           list(sd.keys()), len(fmts),
+                           sum(1 for f in fmts if f.get("drmFamilies")
+                               or f.get("drmTrackType")),
+                           bool(sd.get("serverAbrStreamingUrl")),
+                           bool(self.upstream_cookie()),
+                           (self.headers.get("Authorization") or ""
+                            ).lower().startswith("bearer ")))
                 except Exception as e:
                     log("%s PLAYER %s parse-err %s"
                         % (self.client_address[0], path_q[:60], e))
@@ -460,8 +508,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/gv/"):
             rest = path[len("/gv/"):]
             gvhost, _, gvpath = rest.partition("/")
-            if not gvhost or "." not in gvhost:
-                return self.send_bytes(400, "text/plain", b"bad gv path\n")
+            if not host_allowed(gvhost, GV_SUFFIXES):
+                log("%s GV-DENIED host=%r" % (rip, gvhost[:80]))
+                return self.send_bytes(403, "text/plain", b"host not allowed\n")
             upstream_path = "/" + gvpath + (("?" + query) if query else "")
             resp, _ = self.proxy(gvhost, upstream_path, rewrite=False)
             log("%s GV %s%s -> %s"
@@ -476,6 +525,9 @@ class Handler(BaseHTTPRequestHandler):
                 and path.startswith("/ws/"):
             segs = path[len("/ws/"):].split("/", 1)
             target_host = segs[0]
+            if not host_allowed(target_host, WS_SUFFIXES):
+                log("%s WS-DENIED host=%r" % (rip, target_host[:80]))
+                return self.send_bytes(403, "text/plain", b"host not allowed\n")
             rest = "/" + (segs[1] if len(segs) > 1 else "")
             path_q_ws = rest + (("?" + query) if query else "")
             return self.websocket_tunnel(target_host, path_q_ws)
