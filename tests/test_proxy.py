@@ -229,5 +229,37 @@ class PlayerPathTest(unittest.TestCase):
         self.assertNotIn("referer", ctx)
 
 
+class FontRelayTest(unittest.TestCase):
+    CSS = (b'@font-face{src:url(//www.gstatic.com/ytlr/fonts/YTSans-Regular-v1.woff2)}'
+           b'x{src:url(https://www.gstatic.com/ytlr/fonts/A.ttf)}')
+
+    def test_font_urls_become_same_origin(self):
+        out = proxy.rewrite_fonts(self.CSS)
+        self.assertIn(b"url(/gst/ytlr/fonts/YTSans-Regular-v1.woff2)", out)
+        self.assertIn(proxy.PUB_B + b"/gst/ytlr/fonts/A.ttf", out)
+        self.assertNotIn(b"https:/gst", out)
+        self.assertNotIn(b"gstatic.com/ytlr/fonts", out)
+
+    def test_rewrite_body_applies_font_rewrite(self):
+        self.assertIn(b"/gst/ytlr/fonts/", proxy.rewrite_body(self.CSS))
+
+    def test_other_gstatic_paths_untouched(self):
+        s = b"https://www.gstatic.com/ytlr/img/x.png"
+        self.assertEqual(proxy.rewrite_fonts(s), s)
+
+    def test_path_allowlist(self):
+        ok = proxy.FONT_PATH_RE.match
+        self.assertTrue(ok("/gst/ytlr/fonts/YouTubeIconsOutlinedExperimental-Regular-v157.ttf"))
+        for bad in ("/gst/ytlr/fonts/../x", "/gst/ytlr/img/a.png",
+                    "/gst/ytlr/fonts/a/b", "/gst/other/a.ttf", "/gst/ytlr/fonts/"):
+            self.assertFalse(ok(bad), bad)
+
+    def test_route_rejects_bad_path_without_network(self):
+        h = make_handler()
+        h.path = "/gst/ytlr/fonts/../x"
+        proxy.Handler.route(h)
+        self.assertTrue(h.wfile.getvalue().startswith(b"HTTP/1.1 403"))
+
+
 if __name__ == "__main__":
     unittest.main()

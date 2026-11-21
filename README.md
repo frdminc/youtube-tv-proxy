@@ -89,8 +89,8 @@ proxy.py features:
   https page) and then ALPN/HTTP2 (above). With the Caddy front, headless
   Chrome on a local copy gets HTTP 200 on the `initplayback` POST over h2
   and `<video>.currentTime` advances. Confirmed on the Show (2026-11-21):
-  phone cast plays video (`videoplayback` 200s from the Show in the log). Cosmetic: some icons
-  render as X-boxes on Silk (sprite/WebP handling).
+  phone cast plays video (`videoplayback` 200s from the Show in the log). Cosmetic: icons
+  rendered as boxes on Silk until the font relay (see Known cosmetic issues).
 
 ## Build and deploy
 
@@ -153,9 +153,13 @@ route play is still untested. Read a failing load from the log: `TVCFG`,
 `/player` and `/tv_config`), `DBG PLAYERDBG` (the player's own debug text at
 1.5 s and 9 s) and `DBG FONT-RES` / `FONTS` (icon font loading).
 
-**Known cosmetic issues on the Show.** The control icons render as empty
-boxes (the `YouTubeIcons…Experiment` fonts come directly from
-`www.gstatic.com`; cause unknown, see the font probe lines), and the URL bar
+**Known cosmetic issues on the Show.** The control icons rendered as empty
+boxes: the app's `@font-face` rules load `YouTubeIcons…` and `YTSans` from
+`www.gstatic.com`, whose CORS header allows only `https://www.youtube.com`, so a
+page on our origin refuses them (`DBG FONTS` showed `error`). The proxy now
+rewrites those URLs to `/gst/ytlr/fonts/<file>` and relays them itself (strict
+filename allowlist, cached in memory, no client headers sent upstream). Check
+`DBG FONTS` after a load: the icon fonts should say `loaded`. The URL bar
 shows a red ✕ because the certificate is self-signed (issuer equals subject).
 YouTube's own "NO DEBUG ACCESS DOMAIN=…" label at the lower left is part of its
 web app, not ours.

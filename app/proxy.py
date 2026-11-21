@@ -188,7 +188,48 @@ def tv_config_filter(data):
     return data
 
 
+FONT_PATH_RE = re.compile(r"^/gst/ytlr/fonts/[A-Za-z0-9._-]{1,120}$")
+_FONT_CACHE = {}
+_FONT_LOCK = threading.Lock()
+
+
+def fetch_font(name):
+    """Fetch one font file from www.gstatic.com for the same-origin /gst/ route.
+
+    The TV app's @font-face rules point at www.gstatic.com, whose CORS header
+    allows only https://www.youtube.com, so a browser on our origin refuses
+    the fonts and every icon renders as an empty box. No client headers or
+    cookies are sent upstream. Returns (status, content_type, bytes)."""
+    with _FONT_LOCK:
+        hit = _FONT_CACHE.get(name)
+    if hit:
+        return hit
+    conn = http.client.HTTPSConnection("www.gstatic.com", timeout=20)
+    try:
+        conn.request("GET", "/ytlr/fonts/" + name, headers={
+            "User-Agent": "Mozilla/5.0", "Accept": "*/*"})
+        resp = conn.getresponse()
+        data = resp.read(8 * 1024 * 1024)
+        out = (resp.status, resp.getheader("Content-Type") or
+               "application/octet-stream", data)
+    finally:
+        conn.close()
+    if out[0] == 200:
+        with _FONT_LOCK:
+            if len(_FONT_CACHE) < 64:
+                _FONT_CACHE[name] = out
+    return out
+
+
+def rewrite_fonts(body):
+    """Point the app's gstatic font URLs at our /gst/ relay (see fetch_font)."""
+    body = body.replace(b"https://www.gstatic.com/ytlr/fonts/",
+                        PUB_B + b"/gst/ytlr/fonts/")
+    return body.replace(b"//www.gstatic.com/ytlr/fonts/", b"/gst/ytlr/fonts/")
+
+
 def rewrite_body(body, ctype="", keep_gv=False):
+    body = rewrite_fonts(body)
     if not keep_gv:
         body = GV_RE.sub(lambda m: b"%s/gv/" % PUB_B + m.group(1), body)
     # protocol-relative googlevideo references (SABR configs inline hosts
@@ -643,6 +684,18 @@ class Handler(BaseHTTPRequestHandler):
                 ("Set-Cookie",
                  "%s=%s; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly"
                  % (GATE_COOKIE_NAME, gate_cookie_value()))])
+
+        if path.startswith("/gst/"):
+            # public static fonts only (strict allowlist), no gate needed
+            if self.command != "GET" or not FONT_PATH_RE.match(path):
+                return self.send_bytes(403, "text/plain", b"not allowed\n")
+            try:
+                st, ct, data = fetch_font(path.rsplit("/", 1)[1])
+            except (OSError, http.client.HTTPException) as e:
+                log("%s FONT-ERR %s %s" % (rip, path[-60:], e))
+                return self.send_bytes(502, "text/plain", b"upstream error\n")
+            log("%s FONT %s -> %s %d" % (rip, path[-60:], st, len(data)))
+            return self.send_bytes(st, ct, data)
 
         if path.startswith("/gv/"):
             rest = path[len("/gv/"):]
