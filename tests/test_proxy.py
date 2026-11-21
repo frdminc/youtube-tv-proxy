@@ -203,5 +203,46 @@ class YtvHostTest(unittest.TestCase):
         self.assertEqual(out[0], "https://tv.example.org tv.example.org")
 
 
+class PlayerPathTest(unittest.TestCase):
+    URL = b'{"u":"https://rr1---sn-x.googlevideo.com/videoplayback?a=1"}'
+
+    def test_gv_urls_rewritten_by_default(self):
+        out = proxy.rewrite_body(self.URL)
+        self.assertIn(b"/gv/rr1---sn-x.googlevideo.com", out)
+
+    def test_keep_gv_leaves_urls_untouched(self):
+        out = proxy.rewrite_body(self.URL, keep_gv=True)
+        self.assertIn(b"https://rr1---sn-x.googlevideo.com/videoplayback", out)
+
+    def test_strip_json_key_nested(self):
+        obj = {"a": {"onesieHotConfig": {"k": 1}}, "b": [{"onesieHotConfig": 2}]}
+        self.assertEqual(proxy.strip_json_key(obj, "onesieHotConfig"), 2)
+        self.assertEqual(obj, {"a": {}, "b": [{}]})
+
+    def test_tv_config_filter(self):
+        data = b")]}'\n" + b'{"x":{"onesieHotConfig":{"k":1}},"y":2}'
+        old = proxy.STRIP_ONESIE
+        try:
+            proxy.STRIP_ONESIE = False
+            self.assertEqual(proxy.tv_config_filter(data), data)
+            proxy.STRIP_ONESIE = True
+            out = proxy.tv_config_filter(data)
+            self.assertTrue(out.startswith(b")]}'\n"))
+            self.assertNotIn(b"onesieHotConfig", out)
+            self.assertIn(b'"y":2', out)
+        finally:
+            proxy.STRIP_ONESIE = old
+
+    def test_player_ctx_allowlist(self):
+        body = (b'{"videoId":"SECRET","params":"abcd","racyCheckOk":true,'
+                b'"playbackContext":{"contentPlaybackContext":{"vis":0,"splay":false,'
+                b'"referer":"https://x/secret"}}}')
+        ctx = proxy.player_ctx(body)
+        self.assertEqual(ctx["vis"], 0)
+        self.assertEqual(ctx["params_len"], 4)
+        self.assertNotIn("SECRET", str(ctx))
+        self.assertNotIn("referer", ctx)
+
+
 if __name__ == "__main__":
     unittest.main()

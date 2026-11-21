@@ -176,4 +176,72 @@
       });
     }).observe({ type: "resource", buffered: true });
   } catch (e) {}
+
+  // ---- player probe: /player, /tv_config, initplayback timing + outcome ----
+  var PROBE = /\/youtubei\/v1\/player(?:\?|$)|\/tv_config/;
+  function probeBody(url, status, text, ms) {
+    var info = { u: String(url).replace(/^https?:\/\/[^/]+/, "").slice(0, 60), st: status, ms: ms, n: text ? text.length : 0 };
+    try {
+      if (/\/tv_config/.test(url)) info.onesie = /onesieHotConfig/.test(text || "");
+      else if (/\/youtubei\/v1\/player/.test(url) && text) {
+        var j = JSON.parse(text), sd = j.streamingData || {};
+        info.play = j.playabilityStatus && j.playabilityStatus.status;
+        var su = sd.serverAbrStreamingUrl || "";
+        info.abr = su.replace(/^https?:\/\//, "").split("/")[0].slice(0, 50);
+        info.ustreamer = !!(j.playerConfig && j.playerConfig.mediaCommonConfig && j.playerConfig.mediaCommonConfig.mediaUstreamerRequestConfig);
+        scheduleDebugText();
+      }
+    } catch (e) { info.perr = String(e).slice(0, 60); }
+    _send("PROBE", info);
+  }
+  var _dbgTimers = 0;
+  function scheduleDebugText() {
+    if (_dbgTimers > 6) return;
+    _dbgTimers++;
+    [1500, 9000].forEach(function (ms) {
+      setTimeout(function () {
+        try {
+          var els = document.querySelectorAll(".html5-video-player,#movie_player,[id*=player],*"), pl = null;
+          for (var i = 0; i < els.length && i < 4000; i++) { if (typeof els[i].getDebugText === "function") { pl = els[i]; break; } }
+          if (!pl) { _send("PLAYERDBG", "no player element " + ms); return; }
+          var st = typeof pl.getPlayerState === "function" ? pl.getPlayerState() : "?";
+          var dt = pl.getDebugText(true);
+          _send("PLAYERDBG", ms + " st=" + st + " " + String(typeof dt === "string" ? dt : JSON.stringify(dt)).slice(0, 1200));
+        } catch (e) { _send("PLAYERDBG", "err " + String(e).slice(0, 100)); }
+      }, ms);
+    });
+  }
+  var _f3 = window.fetch;
+  if (_f3) {
+    window.fetch = function (input) {
+      var raw = typeof input === "string" ? input : (input && input.url) || "";
+      var p = _f3.apply(this, arguments);
+      if (PROBE.test(raw)) {
+        var t0 = Date.now();
+        p.then(function (r) {
+          r.clone().text().then(function (t) { probeBody(raw, r.status, t, Date.now() - t0); },
+                                function () { probeBody(raw, r.status, "", Date.now() - t0); });
+        }, function (er) { _send("PROBE-FAIL", String(raw).slice(0, 80) + " " + String(er).slice(0, 80)); });
+      }
+      return p;
+    };
+  }
+  var _xo = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (m, u) {
+    try { this._ytvu = String(u); } catch (e) {}
+    return _xo.apply(this, arguments);
+  };
+  var _xs = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {
+    var x = this, u = x._ytvu || "";
+    if (PROBE.test(u)) {
+      var t0 = Date.now();
+      x.addEventListener("loadend", function () {
+        var tx = "";
+        try { tx = (x.responseType === "" || x.responseType === "text") ? x.responseText : ""; } catch (e) {}
+        probeBody(u, x.status, tx, Date.now() - t0);
+      });
+    }
+    return _xs.apply(this, arguments);
+  };
 })();

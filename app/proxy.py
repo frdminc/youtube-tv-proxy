@@ -156,13 +156,78 @@ def gate_password_ok(pw):
         hashlib.sha256(pw.encode()).hexdigest().encode(), want.encode())
 
 
-def rewrite_body(body, ctype=""):
-    body = GV_RE.sub(lambda m: b"%s/gv/" % PUB_B + m.group(1), body)
+# /youtubei/v1/player responses keep their googlevideo URLs: the player's host
+# logic assumes *.googlevideo.com, and shim.js reroutes the fetch at request
+# time (as it already does for the Onesie path, the one that plays). Set
+# YTV_REWRITE_PLAYER_GV=1 to restore the old rewriting.
+REWRITE_PLAYER_GV = os.environ.get("YTV_REWRITE_PLAYER_GV", "0") == "1"
+# Test switch: drop onesieHotConfig from /tv_config so the player always takes
+# the plain /youtubei/v1/player path (default off).
+STRIP_ONESIE = os.environ.get("YTV_STRIP_ONESIE", "0") == "1"
+
+
+def strip_json_key(obj, key):
+    """Delete `key` anywhere in parsed JSON; returns how many were removed."""
+    n = 0
+    if isinstance(obj, dict):
+        if key in obj:
+            del obj[key]
+            n += 1
+        for v in obj.values():
+            n += strip_json_key(v, key)
+    elif isinstance(obj, list):
+        for v in obj:
+            n += strip_json_key(v, key)
+    return n
+
+
+def player_ctx(body):
+    """Small allowlist of the /player request's playback context (no ids)."""
+    try:
+        import json as _json
+        req = _json.loads(body or b"{}")
+        ctx = (req.get("playbackContext") or {}).get("contentPlaybackContext") or {}
+        keep = {k: ctx[k] for k in ("vis", "splay", "autoplay", "autonavState",
+                                    "html5Preference") if k in ctx}
+        keep["params_len"] = len(str(req.get("params", "")))
+        keep["racy"] = req.get("racyCheckOk")
+        keep["content"] = req.get("contentCheckOk")
+        return keep
+    except Exception:
+        return "?"
+
+
+def tv_config_filter(data):
+    """Log whether Onesie is offered; optionally remove it. Returns bytes."""
+    present = b"onesieHotConfig" in data
+    removed = 0
+    if present and STRIP_ONESIE:
+        prefix = b""
+        raw = data
+        if raw.startswith(b")]}'"):
+            prefix, _, raw = raw.partition(b"\n")
+            prefix += b"\n"
+        try:
+            import json as _json
+            obj = _json.loads(raw)
+            removed = strip_json_key(obj, "onesieHotConfig")
+            if removed:
+                data = prefix + _json.dumps(obj, separators=(",", ":")).encode()
+        except ValueError:
+            removed = -1
+    log("TVCFG onesie=%s stripped=%s len=%d" % (present, removed, len(data)))
+    return data
+
+
+def rewrite_body(body, ctype="", keep_gv=False):
+    if not keep_gv:
+        body = GV_RE.sub(lambda m: b"%s/gv/" % PUB_B + m.group(1), body)
     # protocol-relative googlevideo references (SABR configs inline hosts
     # without a scheme). A bare-host pass proved too greedy and corrupted
     # API JSON (app retried /youtubei/v1/search endlessly) — do not re-add
     # without anchoring evidence.
-    body = GV_RE_PROTOREL.sub(lambda m: b"%s/gv/" % PUB_B + m.group(1), body)
+    if not keep_gv:
+        body = GV_RE_PROTOREL.sub(lambda m: b"%s/gv/" % PUB_B + m.group(1), body)
     body = body.replace(b"https://www.youtube.com", PUB_B)
     body = body.replace(b"//www.youtube.com", b"//" + PUB_HOSTONLY)
     body = body.replace(b"www.youtube.com", PUB_HOSTONLY)
@@ -378,8 +443,12 @@ class Handler(BaseHTTPRequestHandler):
             return None, None
 
         if rewrite and any(t in ctype for t in REWRITE_TYPES):
-            data = rewrite_body(resp.read(), ctype)
+            keep_gv = (path_q.startswith("/youtubei/v1/player")
+                       and not REWRITE_PLAYER_GV)
+            data = rewrite_body(resp.read(), ctype, keep_gv=keep_gv)
             conn.close()
+            if path_q.startswith("/tv_config"):
+                data = tv_config_filter(data)
             if "/youtubei/v1/player" in path_q:
                 try:
                     import json as _json
@@ -390,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
                             + sd.get("adaptiveFormats", []))
                     log("%s PLAYER %s -> status=%s reason=%r "
                         "streamingData_keys=%s formats=%s drm=%d sabr=%s "
-                        "cookie_fwd=%s bearer_fwd=%s"
+                        "cookie_fwd=%s bearer_fwd=%s keep_gv=%s ctx=%s"
                         % (self.client_ip(), redact(path_q)[:60],
                            ps.get("status"), str(ps.get("reason"))[:80],
                            list(sd.keys()), len(fmts),
@@ -399,7 +468,8 @@ class Handler(BaseHTTPRequestHandler):
                            bool(sd.get("serverAbrStreamingUrl")),
                            bool(self.upstream_cookie()),
                            (self.headers.get("Authorization") or ""
-                            ).lower().startswith("bearer ")))
+                            ).lower().startswith("bearer "),
+                           keep_gv, player_ctx(body)))
                 except Exception as e:
                     log("%s PLAYER %s parse-err %s"
                         % (self.client_ip(), redact(path_q)[:60], e))
@@ -613,14 +683,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_bytes(403, "text/plain", b"host not allowed\n")
             upstream_path = "/" + gvpath + (("?" + query) if query else "")
             resp, _ = self.proxy(gvhost, upstream_path, rewrite=False)
-            log("%s GV %s%s -> %s"
+            log("%s GV %s%s -> %s m=%s opr=%s"
                 % (rip, gvhost, gvpath[:40],
-                   resp.status if resp else "?"))
+                   resp.status if resp else "?", self.command,
+                   urllib.parse.parse_qs(query).get("opr", ["-"])[0]))
             return
 
         if not self.has_gate_cookie():
             return self.redirect("/gate")
 
+        if path == "/__mode":
+            global STRIP_ONESIE, REWRITE_PLAYER_GV
+            q = urllib.parse.parse_qs(query)
+            if "strip" in q:
+                STRIP_ONESIE = q["strip"][0] == "1"
+            if "gv" in q:
+                REWRITE_PLAYER_GV = q["gv"][0] == "1"
+            log("%s MODE strip_onesie=%s rewrite_player_gv=%s"
+                % (rip, STRIP_ONESIE, REWRITE_PLAYER_GV))
+            return self.send_bytes(200, "text/plain", (
+                "strip_onesie=%s rewrite_player_gv=%s\n(in memory; reset on "
+                "restart; /__mode?strip=0|1&gv=0|1)\n"
+                % (STRIP_ONESIE, REWRITE_PLAYER_GV)).encode())
         if path == "/__dbg" and self.command == "POST":
             body = self.read_body_all()
             log("%s DBG %s" % (rip, redact(body.decode("utf-8", "replace"))[:1500]))
