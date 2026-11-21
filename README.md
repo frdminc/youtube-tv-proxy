@@ -149,8 +149,9 @@ the route the player takes, not attestation:
 
 The proxy now leaves `googlevideo` URLs in `/youtubei/v1/player` responses
 untouched (the shim reroutes them at request time; `YTV_REWRITE_PLAYER_GV=1`
-or `/__mode?gv=1` restores the old rewrite). Whether that makes the plain
-route play is still untested. Read a failing load from the log: `TVCFG`,
+or `/__mode?gv=1` restores the old rewrite). One plain-route load (2026-11-21
+15:43Z, after a failed Onesie request) played with the URLs untouched, so
+there is one sample, not a measured rate (issue #1 collects more). Read a failing load from the log: `TVCFG`,
 `PLAYER … keep_gv=… ctx=…`, `DBG PROBE` (status, size and route of
 `/player` and `/tv_config`), `DBG PLAYERDBG` (the player's own debug text at
 1.5 s and 9 s) and `DBG FONT-RES` / `FONTS` (icon font loading).

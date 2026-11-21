@@ -140,8 +140,9 @@ hyades tmprun 'grep -a " PLAYER \| DBG \| GV " /mnt/ytv_logs/req.log | tail -30'
 
 - The log holds your device's Bearer tokens and cookies for requests the proxy
   relays (AUTH bodies are truncated and redacted, but older or other logging
-  may still contain secrets). Treat `ytv_logs` as secret; purge it, and revoke
-  the "YouTube on TV" grant at myaccount.google.com/permissions when finished.
+  may still contain secrets). Treat `ytv_logs` as secret; purge it, and when finished look for the
+  sign-in grant at myaccount.google.com/permissions and revoke it if it is listed
+  (on the author's account no entry appeared, so the name is not confirmed).
 - The proxy relays traffic on your behalf from a datacenter IP; do not give it
   a primary Google account you cannot afford to have flagged.
 - `/gv/` is not behind the gate (it only reaches Google media hosts, and the
