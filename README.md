@@ -125,6 +125,13 @@ cookie required, tokens redacted, 250 beacons per page load). The full YouTube
 playback-error query (`/api/stats/qoe`) is logged as `QOE …`. Read them:
 `hyades tmprun 'grep -a " DBG \| QOE \| PLAYER " /mnt/ytv_logs/req.log | tail -40'`.
 
+**Known intermittent failure.** Sometimes the player gets `status=OK` and then
+never requests media (buffers ~10 s, then "Something went wrong"). In working
+runs the page first calls Google directly for attestation (BotGuard script at
+`www.google.com/js/th/…` and `jnn-pa.googleapis.com/…/waa.v1.Waa/GenerateIT`),
+visible as `DBG RES` lines. If those are missing or fail (`st` 0), suspect
+the attestation step in the TV browser, not the proxy relay.
+
 ## Gate password and rotation
 
 `build.sh` calls `gate_init.py`, which creates what is missing and prints
