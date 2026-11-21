@@ -170,5 +170,38 @@ class AuthLogging(unittest.TestCase):
         self.assertEqual(len(proxy.auth_log_body(b"x" * 500)), 40)
 
 
+class YtvHostTest(unittest.TestCase):
+    """YTV_HOST moves the public origin, Set-Cookie domain and body rewrites."""
+
+    def run_py(self, env_host):
+        import subprocess
+        code = (
+            "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, %r);"
+            "import proxy;"
+            "print(proxy.PUB, proxy.YTV_DOMAIN);"
+            "print(proxy.rewrite_set_cookie('a=b; Domain=.youtube.com; Secure'))"
+            % os.path.join(os.path.dirname(__file__), "..", "app"))
+        env = dict(os.environ, PUBLIC_SCHEME="https")
+        env.pop("YTV_HOST", None)
+        if env_host:
+            env["YTV_HOST"] = env_host
+        return subprocess.run([sys.executable, "-B", "-c", code], env=env,
+                              capture_output=True, text=True, check=True
+                              ).stdout.split("\n")
+
+    def test_default_is_unchanged(self):
+        out = self.run_py(None)
+        self.assertEqual(out[0], "https://ytv.sipb.cloud:33733 ytv.sipb.cloud")
+
+    def test_override(self):
+        out = self.run_py("tv.example.org:8443")
+        self.assertEqual(out[0], "https://tv.example.org:8443 tv.example.org")
+        self.assertIn("Domain=tv.example.org", out[1])
+
+    def test_override_without_port(self):
+        out = self.run_py("tv.example.org")
+        self.assertEqual(out[0], "https://tv.example.org tv.example.org")
+
+
 if __name__ == "__main__":
     unittest.main()

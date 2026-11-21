@@ -5,7 +5,10 @@ browser — built for the Echo Show 8 (3rd gen, "rhodes"), whose Fire OS has
 ADB/sideload patched out, via its Silk browser. Primary goal: cast from the
 phone ("Add a device" + TV code) and play the video on the Show.
 
-**URL: `https://ytv.sipb.cloud:33733/tv`** — HTTPS with a self-signed cert
+**Installing your own copy: [docs/INSTALL.md](docs/INSTALL.md)** (about 20
+minutes: `YTV_HOST`, `YTV_IMAGE`, `YTV_VM`, `./build.sh`, `hyades create`).
+
+**URL (the author's deployment): `https://ytv.sipb.cloud:33733/tv`** — HTTPS with a self-signed cert
 (users cannot mint `*.sipb.cloud` certs; the edge owns them on 443 only). Silk
 keeps a stored exception for that exact certificate, so `app/cert.pem` and
 `app/key.pem` must never be regenerated casually.
@@ -14,6 +17,22 @@ One-time gate: open `/gate`, log in as user `ytv` with the password stored in
 `.gate_password` (repo root on the build machine, gitignored, mode 0600; it is
 not in this README or in git), continue; the year-long cookie carries every
 later request, including the app's XHR.
+
+## For other SIPB members
+
+You need a Hyades account, a registry you can push to, and an hour. Follow
+[docs/INSTALL.md](docs/INSTALL.md): pick a `YTV_HOST` (`anything.sipb.cloud:PORT`
+works because of wildcard DNS), run `./build.sh`, `hyades create`, set
+`exposeports` and `envs`, and sign in at `/gate`. Use a throwaway Google
+account if you do not trust a datacenter IP with your main one.
+
+## What is specific to djbclark
+
+Defaults in `proxy.py`, `build.sh` and `app/start.sh` are my deployment:
+host `ytv.sipb.cloud:33733`, image `forgejo.mit.edu/djbclark/youtube-tv-proxy`,
+microVM `djbclark-ytv`. Override them with `YTV_HOST`, `YTV_IMAGE` and
+`YTV_VM`. The gate password and certificate are mine and are not in the
+repository; `build.sh` makes yours.
 
 ## Architecture (2026-11-21: Caddy h2 front + Python stdlib proxy)
 
@@ -54,9 +73,8 @@ proxy.py features:
 - **OAuth device-flow assist**: the Show signs in natively. The proxy still
   masks upstream 400s on the token poll as `authorization_pending` so the
   app keeps polling, and serves a planted `/mnt/ytv_tokens/response.json` if
-  present. The old "token heist" (`heist_watch.py`) is obsolete: it needed
-  the old gate cookie and read device codes from logs, which are now
-  truncated.
+  present. (The old "token heist" script is gone: the Show signs in on its
+  own now.)
 - **Real client IP**: logged from `X-Forwarded-For`, trusted only when the
   TCP peer is loopback (i.e. Caddy).
 - **Logs**: `ytv_logs` volume (`req.log`). Read via
@@ -82,6 +100,11 @@ proxy.py features:
 python3 -B -m unittest discover -s tests          # unit tests (stdlib)
 ```
 
+Settings for another deployment: `YTV_HOST` (public `host[:port]`, build time
+for the certificate and in the microVM's `envs` at run time), `YTV_IMAGE`,
+`YTV_VM` and `YTV_CERT_IP`; defaults are the author's. See
+[docs/INSTALL.md](docs/INSTALL.md).
+
 Caddy comes from the official `caddy:2.11.9` image (static linux/amd64
 binary, pinned by digest, checked by sha256) and lands in `/usr/local/bin`,
 not in `app/`. Entrypoint `/bin/sh /app/start.sh`.
@@ -90,8 +113,17 @@ Commits publish via `git-forgejo -C ~/src/youtube-tv-proxy push origin master`.
 Config: `ports: {}`, `exposeports: [33733]`, volumes `ytv_logs`, `ytv_tokens`.
 Gotchas: `hyades restart` does not re-pull (use `update`); the exposed port
 reaches the app on a console-remapped internal port; account quota is 10
-microVMs (`get` was retired to make room); `crane mutate` takes CSV lists
+microVMs; `crane mutate` takes CSV lists
 for `--entrypoint`/`--cmd` and cannot clear a base CMD.
+
+## Debugging playback on a new device
+
+`shim.js` (injected in the TV page) sends page errors, `<video>` errors,
+`/gv/` fetch results and a capability snapshot (MediaSource codecs, streams,
+user agent) to `POST /__dbg`; the proxy logs them as `DBG …` lines (gate
+cookie required, tokens redacted, 80 beacons per page load). The full YouTube
+playback-error query (`/api/stats/qoe`) is logged as `QOE …`. Read them:
+`hyades tmprun 'grep -a " DBG \| QOE \| PLAYER " /mnt/ytv_logs/req.log | tail -40'`.
 
 ## Gate password and rotation
 

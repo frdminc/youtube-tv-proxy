@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ytv front proxy (replaces the nginx config pile).
 
-One process, stdlib only. Serves https://ytv.sipb.cloud:33733 (http when TLS=0):
+One process, stdlib only. Serves https://$YTV_HOST (default ytv.sipb.cloud:33733; http when TLS=0):
 
   - cookie gate (basic auth at /gate once, year-long cookie)
   - youtube.com reverse proxy with TV UA + host rewrites in bodies
@@ -34,9 +34,13 @@ TLS_ON = os.environ.get("TLS", "1") == "1"
 # Behind the Caddy front proxy (TLS=0) the browser-facing origin is still
 # https, so PUBLIC_SCHEME overrides the TLS-derived scheme.
 PUB_SCHEME = os.environ.get("PUBLIC_SCHEME") or ("https" if TLS_ON else "http")
-PUB = PUB_SCHEME + "://ytv.sipb.cloud:33733"
+# Public host[:port] the browser uses (set YTV_HOST in the microVM's `envs`;
+# it must match the DNS name, the TLS certificate and the exposed port).
+YTV_HOST = os.environ.get("YTV_HOST", "ytv.sipb.cloud:33733")
+YTV_DOMAIN = YTV_HOST.rsplit(":", 1)[0] if YTV_HOST.rsplit(":", 1)[-1].isdigit() else YTV_HOST
+PUB = PUB_SCHEME + "://" + YTV_HOST
 PUB_B = PUB.encode()
-PUB_HOSTONLY = b"ytv.sipb.cloud:33733"
+PUB_HOSTONLY = YTV_HOST.encode()
 
 TV_UA = ("Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 "
          "(KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36")
@@ -160,7 +164,7 @@ def rewrite_body(body, ctype=""):
     # without anchoring evidence.
     body = GV_RE_PROTOREL.sub(lambda m: b"%s/gv/" % PUB_B + m.group(1), body)
     body = body.replace(b"https://www.youtube.com", PUB_B)
-    body = body.replace(b"//www.youtube.com", b"//ytv.sipb.cloud:33733")
+    body = body.replace(b"//www.youtube.com", b"//" + PUB_HOSTONLY)
     body = body.replace(b"www.youtube.com", PUB_HOSTONLY)
     # SABR stream hosts also arrive base64-packed in the player config —
     # unrewritable by text matching. So inject a fetch/XHR shim into the
@@ -202,7 +206,7 @@ def rewrite_set_cookie(value):
     for p in parts:
         low = p.lower()
         if low.startswith("domain="):
-            keep.append("Domain=ytv.sipb.cloud")
+            keep.append("Domain=" + YTV_DOMAIN)
         elif low == "secure":
             continue
         elif low.startswith("samesite="):

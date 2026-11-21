@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the VM-free image on this Mac: python:3.12-alpine + our proxy app +
-# a static Caddy (HTTP/2 front proxy), pushed to forgejo.mit.edu. Hyades runs
-# it as microVM djbclark-ytv (exposed port 33733 -> https://ytv.sipb.cloud:33733).
+# a static Caddy (HTTP/2 front proxy), pushed to a registry (default
+# forgejo.mit.edu). Hyades runs it as a microVM (default djbclark-ytv, exposed
+# port 33733 -> https://ytv.sipb.cloud:33733).
 #
 #   Caddy (TLS + h2, :33733) -> proxy.py (plain HTTP, 127.0.0.1:33734)
 #
@@ -16,19 +17,33 @@ cd "$(dirname "$0")"
 # cookie secret -> app/gate_secret.txt. Nothing is printed.
 if [ "${GATE_ROTATE:-0}" = 1 ]; then python3 gate_init.py --rotate; else python3 gate_init.py; fi
 
+# Your own deployment: set YTV_HOST (public host[:port], default below),
+# YTV_IMAGE (registry path you can push to), YTV_VM (Hyades microVM name).
+# See docs/INSTALL.md.
+YTV_HOST="${YTV_HOST:-ytv.sipb.cloud:33733}"
+CERT_HOST="${YTV_HOST%%:*}"
+
 # Self-signed TLS cert (gitignored; regenerated only if absent: the Show has
 # a stored exception for this exact certificate, so never replace it casually).
 if [ ! -f app/cert.pem ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
     -keyout app/key.pem -out app/cert.pem \
-    -subj "/CN=ytv.sipb.cloud" \
-    -addext "subjectAltName=DNS:ytv.sipb.cloud,DNS:*.sipb.cloud,IP:18.4.60.84" \
+    -subj "/CN=$CERT_HOST" \
+    -addext "subjectAltName=DNS:$CERT_HOST${YTV_CERT_IP:+,IP:$YTV_CERT_IP}" \
     >/dev/null 2>&1
-  echo "generated self-signed cert for ytv.sipb.cloud"
+  echo "generated self-signed cert for $CERT_HOST"
 fi
 
 HYADES_SCRIPTS="${HYADES_SCRIPTS:-$HOME/.agents/skills/hyades-docker/scripts}"
-IMG=forgejo.mit.edu/djbclark/youtube-tv-proxy
+IMG="${YTV_IMAGE:-forgejo.mit.edu/djbclark/youtube-tv-proxy}"
+YTV_VM="${YTV_VM:-djbclark-ytv}"
+# Registry tool: the Hyades skill's hyades-registry wrapper when present (it
+# does the login), else plain crane (run `crane auth login REGISTRY` first).
+if [ -x "$HYADES_SCRIPTS/hyades-registry" ]; then
+  reg() { HYADES_ENGINE=crane "$HYADES_SCRIPTS/hyades-registry" "$@"; }
+else
+  reg() { crane "$@"; }
+fi
 
 # Caddy: the official image's static linux/amd64 binary (CGO off), pinned by
 # the multi-arch index digest of caddy:2.11.9. Public pull, no login. It goes
@@ -48,18 +63,18 @@ echo "$CADDY_SHA256  build/usr/local/bin/caddy" | shasum -a 256 -c -
 rm -f layer.tar
 gtar --owner=0 --group=0 --numeric-owner -cf layer.tar app -C build usr
 
-HYADES_ENGINE=crane "$HYADES_SCRIPTS/hyades-registry" append --platform linux/amd64 \
+reg append --platform linux/amd64 \
   -b docker.io/library/python:3.12-alpine \
   -f layer.tar \
   -t "$IMG:app"
 
 # crane mutate takes CSV lists. The base image's CMD ["python3"] cannot be
 # cleared, so replace it with a harmless word that start.sh ignores.
-HYADES_ENGINE=crane "$HYADES_SCRIPTS/hyades-registry" mutate "$IMG:app" \
+reg mutate "$IMG:app" \
   --entrypoint "/bin/sh,/app/start.sh" \
   --cmd "run" \
   -t "$IMG:latest"
 
 rm -rf layer.tar build
 echo "pushed $IMG:latest (Caddy h2 front proxy + python stdlib proxy; media relay via /gv/)"
-echo "apply on Hyades: scripts/hyades update djbclark-ytv"
+echo "apply on Hyades: hyades update $YTV_VM"
