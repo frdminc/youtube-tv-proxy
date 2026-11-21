@@ -96,7 +96,9 @@ for `--entrypoint`/`--cmd` and cannot clear a base CMD.
 ## Gate password and rotation
 
 `build.sh` calls `gate_init.py`, which creates what is missing and prints
-nothing: `.gate_password` (random, mode 0600), `app/gate_hash.txt` (sha256 of
+nothing (an existing `.gate_password` is kept, so you may write a short
+memorable one by hand and re-run `./build.sh`: only the hash changes and
+issued cookies stay valid): `.gate_password` (random, mode 0600), `app/gate_hash.txt` (sha256 of
 it, used for `/gate` basic auth) and `app/gate_secret.txt` (random cookie
 secret). All are gitignored and baked into the image. To rotate, run
 `GATE_ROTATE=1 ./build.sh` and `hyades update djbclark-ytv`: that issues a
