@@ -1,0 +1,70 @@
+---
+schema_version: 1
+handoff_id: 793e
+parent_handoff_ids: []
+lineage: none
+chain: [standalone-793e]
+repo: youtube-tv-proxy
+workspace: main
+branch: master
+head_sha: f365a6d66708b92cbb03fe3532d5d3895faab508
+created_at: 2026-11-21T04:57:00-05:00
+writer: claude-code
+---
+# Handoff — Echo Show 8 YouTube TV proxy: playback wall
+
+Lineage: none. The previous agent was a zcode (GLM-5.3) session in herdr tab `echo-show-8` (pane w3H:p12, session sess_a79c3ecb-3839-41bb-ad27-4fa580f1680c). Its own `/handoff` turn failed ("Turn execution failed"), so this document was written by a Claude Code session in herdr tab "10" (w3H:t1K) from the tab's scrollback, the repo and zcode's project memory. No other handoff chain for this repo was found (no `docs/handoffs/` existed).
+
+## The Goal
+Use YouTube on djbclark's Echo Show 8 (3rd gen "rhodes", Fire OS 7.5.7.x; ADB/sideload impossible) through its Silk browser via a Leanback proxy, `https://ytv.sipb.cloud:33733/tv`. Primary goal (clarified 2026-11-16): cast from the phone ("Add a device" + TV code) and play video on the Show.
+
+## Where We Are
+- Proxy: Python stdlib `app/proxy.py` on Hyades microVM `djbclark-ytv`, exposed port 33733, self-signed TLS (Silk accepts it). Healthz probed 2026-11-21: 200 in 0.2 s. Last request in req.log is 2026-11-16 ~15:00 UTC; the Show has not been tested since.
+- WORKING: browse/search, sign-in (root cause was the Authorization header being stripped, fixed in `8fc3d52`), lounge TV-code pairing (phone sees the Show; WS tunnel + shim covers `googlevideo.com`, `c9ccf03`).
+- OPEN (only wall): playback fails instantly with "Something went wrong", even on non-DRM videos. Diagnostics are live (`239a5ad`): `/youtubei/v1/player` responses are logged as `PLAYER … status= reason= streamingData_keys= formats=`. No PLAYER verdict line has been read yet because he has not completed a cast/play attempt since `239a5ad`.
+- Suspect: per-session `<UUID>-panelresearch.googlevideo.com/eligibility_check` probes fail in the `/gv/` relay (`Name does not resolve`, retried every few seconds). Unproven whether they gate playback.
+- Git: master at f365a6d66708b92cbb03fe3532d5d3895faab508 (local commits ahead of origin: the zcode session's pushes failed with "could not read Username for forgejo.mit.edu"; use `git-forgejo`). Dirty tree not ours: `heist_watch.py` modified, `app/__pycache__/proxy.cpython-314.pyc` modified (tracked pyc: should be untracked/ignored).
+- Tests run this session: none. Probes only (healthz curl, req.log grep).
+
+## What We Tried
+1. nginx UA-rewrite proxy: sign-in died on OAuth device-flow 400s; the 400→pending mask plus a "token heist" (exchange the approved code from the Mac, plant at `/mnt/ytv_tokens/response.json`) got the Show signed in. Playback was dead because signed media URLs are IP-bound to Hyades and SABR/UMP needs a server-side relay.
+2. Replaced nginx with the Python proxy (`/gv/` media relay, `shim.js`). Sign-in then regressed: the hand-rolled allowlist dropped `Authorization`; fixed in `8fc3d52`. A bare-host googlevideo regex rewrite corrupted API JSON (reverted); forwarding upstream `Connection: close` made the browser churn TCP (fixed by stripping hop-by-hop headers).
+3. Lounge pairing failed because the lounge WebSocket runs on `web-channel-*.googlevideo.com`, which the shim did not tunnel; fixed in `c9ccf03`. He then chose self-signed HTTPS on 33733 as an experiment (`0f6a451`); Silk accepted the cert and pairing worked. Whether TLS was strictly required for pairing was never isolated.
+4. Wrong turns worth not repeating: truncated copy-pasted device codes gave misleading results three times; extracting a code from a log once overwrote a still-valid token file with an 80-byte pending response (always `jq`-check before `cp`); minting with extra scopes returns `restricted_client` (use only the `flexible-api` scope).
+
+## Key Decisions
+Chosen: Hyades-hosted Python proxy with media relay ("MIT has near unlimited bandwidth", his B1 call); port 33733 only, no 443 route; self-signed TLS accepted on the Show. Rejected: proxy-held Google session (datacenter-IP login risks flagging his account); cookie injection (no ADB); nginx (cannot rewrite varying googlevideo hostnames).
+
+## Decisions
+- [decision] Python stdlib proxy with /gv/ relay; rejected: nginx sub_filter; because googlevideo hosts vary per request and sub_filter is literal-only. decided_in [[HANDOFF_standalone-793e_ytv-playback-wall_2026-11-21_793e]]
+- [decision] Self-signed TLS on 33733; rejected: plain HTTP; because he chose to try it and Silk accepts the warning (pairing worked afterwards). decided_in [[HANDOFF_standalone-793e_ytv-playback-wall_2026-11-21_793e]]
+- [ruling] "we can use https, we just can't use it on 443" (djbclark, 2026-11-16)
+- [ruling] "MIT has near unlimited bandwidth" (djbclark, 2026-11-15)
+
+## Relations
+- decided_in [[HANDOFF_standalone-793e_ytv-playback-wall_2026-11-21_793e]]
+
+## Evidence & Data
+- Repo: ~/src/youtube-tv-proxy (forge: forgejo.mit.edu/djbclark/youtube-tv-proxy); README documents architecture, sign-in/heist procedure and the DNS-wedge gotcha. Gate login is in the README and zcode memory: not copied here.
+- zcode project memory (long, authoritative narrative): ~/.zcode/cli/memories/projects/src-91eaf2a7d33bdb8f/memory/project-youtube-tv-proxy-echo-show.md and project-echo-show-8-smarttube-sideload.md.
+- Logs: `hyades tmprun 'grep -a PLAYER /mnt/ytv_logs/req.log | tail'` (hyades = ~/.agents/skills/hyades-docker/scripts/hyades; the grep needs -a).
+- Ops gotcha: after `hyades update djbclark-ytv`, if healthz is instant but /tv hangs 30 s+, run `hyades restart djbclark-ytv` once more (pasta DNS wedge).
+- Token session lifetime: access ~17 h; if sign-in lapses, repeat mint/approve/exchange/plant (`heist_watch.py`), delete `response.json` after delivery.
+
+## Operator Feedback
+He saw the zcode TUI repaint-duplication in both Ghostty and Cursor (zcode 0.17.1 renderer bug, not a terminal bug; not reported upstream yet). He is the only one who can operate the Show: every verdict needs his cast/play attempt.
+
+## Where We're Going
+1. Ask djbclark to reload `https://ytv.sipb.cloud:33733/tv` on the Show (re-sign-in via QR only if Silk lost the session) and cast/play one video; then read the verdict: `hyades tmprun 'grep -a "PLAYER" /mnt/ytv_logs/req.log | tail -20'`.
+2. Branch on it: `UNPLAYABLE`/no streamingData means an integrity/context wall (heavy paths: server-side SABR handshake à la Kira, or PO-token/BotGuard); streamingData present but no `/gv/` media requests means fix the SABR config delivery or shim; `/gv/` UMP requests that fail means harden the relay (streaming POSTs, long responses). Also fix the `panelresearch` eligibility_check relay failure (answer it locally or ignore the host) and see whether it changes anything.
+3. Housekeeping: publish the repo with `git-forgejo -C ~/src/youtube-tv-proxy push origin master`; untrack the tracked `app/__pycache__/*.pyc`; commit or discard `heist_watch.py` (ask: it is the zcode session's edit); optional upstream report of the zcode renderer duplication.
+
+## Detached jobs
+none (this session started none; zcode's armed background captures from 2026-11-16 have expired).
+
+## Quick Start
+```bash
+git -C ~/src/youtube-tv-proxy status -sb; git -C ~/src/youtube-tv-proxy log --oneline -5
+curl -sk -m 15 -o /dev/null -w '%{http_code} %{time_total}s\n' https://ytv.sipb.cloud:33733/healthz
+H=~/.agents/skills/hyades-docker/scripts/hyades; $H tmprun 'grep -a PLAYER /mnt/ytv_logs/req.log | tail -20'
+```
