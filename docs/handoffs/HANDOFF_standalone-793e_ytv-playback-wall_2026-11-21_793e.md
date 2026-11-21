@@ -68,3 +68,14 @@ git -C ~/src/youtube-tv-proxy status -sb; git -C ~/src/youtube-tv-proxy log --on
 curl -sk -m 15 -o /dev/null -w '%{http_code} %{time_total}s\n' https://ytv.sipb.cloud:33733/healthz
 H=~/.agents/skills/hyades-docker/scripts/hyades; $H tmprun 'grep -a PLAYER /mnt/ytv_logs/req.log | tail -20'
 ```
+
+## Update 2026-11-21 (same day, later): fixes shipped, playback proven headless
+
+State after this update (supersedes "Where We Are"/"Where We're Going" above where they conflict; head is the commit named below):
+- Root causes found by a Fable 5.2 read-only review plus a headless Chromium test: (1) proxy.py rewrote media/youtube URLs to `http://` while serving https (mixed content), fixed in c470b4d; (2) after that, the player got status OK + SABR config but Chromium refused the streaming-body POST `/gv/<host>/initplayback` over HTTP/1.1 (net::ERR_ALPN_NEGOTIATION_FAILED); fixed by putting Caddy in front for HTTP/2 (e310b10). The eligibility_check suspect is refuted (UUID-prefixed names do not exist in DNS; harmless).
+- Also shipped in e310b10: /gv/ and /ws/ host allowlists, Cookie (minus gate cookie) and Bearer-only Authorization forwarded, single Content-Type/Server headers, AUTH log truncation + token redaction, gate password rotated (random, in gitignored `.gate_password`; cookie = HMAC of a secret; old literal remains in git history and in heist_watch.py's dirty copy), README rewritten, tracked pyc untracked, tests in tests/.
+- Deployed live (image sha256:05d1a000..., `hyades update djbclark-ytv`): ALPN h2 verified, /tv 200 with the new cookie, old cookie 302.
+- Local proof: headless Chrome through Caddy + proxy.py played video (currentTime 23 s then 43 s). NOT yet tested on the Show.
+- Known limits: start.sh and the amd64 Caddy binary were only checked indirectly (it deployed and h2 answers, so they run); the real client IP behind Caddy shows as X-Forwarded-For (verify in req.log); heist_watch.py is obsolete and broken by the rotation (do not run it).
+
+Next action: djbclark reads the new gate password (`cat ~/src/youtube-tv-proxy/.gate_password`, also copied to the clipboard), re-passes /gate on the Show at https://ytv.sipb.cloud:33733/gate (Silk's cert exception should persist: same cert), reloads /tv, casts one video. Then read: `$H tmprun 'grep -a " PLAYER \| GV .*videoplayback" /mnt/ytv_logs/req.log | tail -20'`. If it plays: finish (consider revoking the "YouTube on TV" grant and clearing old req.log bodies). If not: check whether the Show emits POST /gv/.../initplayback at all, then investigate Silk-specific behavior. Housekeeping left: heist_watch.py (zcode's dirty edit) should be deleted or fixed with the owner's OK.
