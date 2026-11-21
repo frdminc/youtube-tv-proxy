@@ -617,6 +617,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.has_gate_cookie():
             return self.redirect("/gate")
 
+        if path == "/__dbg" and self.command == "POST":
+            body = self.read_body_all()
+            log("%s DBG %s" % (rip, redact(body.decode("utf-8", "replace"))[:1500]))
+            return self.send_bytes(204, "text/plain", b"")
+        if path == "/api/stats/qoe":
+            log("%s QOE %s" % (rip, urllib.parse.unquote(query)[:1500]))
+
         if (self.headers.get("Upgrade") or "").lower() == "websocket" \
                 and path.startswith("/ws/"):
             segs = path[len("/ws/"):].split("/", 1)

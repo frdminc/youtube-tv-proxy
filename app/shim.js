@@ -70,4 +70,72 @@
     window.WebSocket.CLOSING = 2;
     window.WebSocket.CLOSED = 3;
   }
+
+  // ---- debug beacon: report page errors/capabilities to /__dbg (logged) ----
+  var _send = (function () {
+    var n = 0, XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
+    return function (tag, data) {
+      try {
+        if (++n > 80) return;
+        var s = tag + " " + (typeof data === "string" ? data : JSON.stringify(data));
+        var x = new XMLHttpRequest();
+        XO.call(x, "POST", "/__dbg");
+        XS.call(x, s.slice(0, 1500));
+      } catch (e) {}
+    };
+  })();
+  window.addEventListener("error", function (e) {
+    var t = e.target;
+    if (t && t !== window && t.tagName) {
+      var er = t.error;
+      _send("ELEM-ERR", { tag: t.tagName, src: String(t.currentSrc || t.src || "").slice(0, 120),
+        code: er && er.code, msg: er && er.message });
+    } else {
+      _send("JS-ERR", { m: e.message, f: String(e.filename || "").slice(-60), l: e.lineno, c: e.colno,
+        st: e.error && String(e.error.stack || "").slice(0, 400) });
+    }
+  }, true);
+  window.addEventListener("unhandledrejection", function (e) {
+    var r = e.reason;
+    _send("REJECT", String(r && (r.stack || r.message) || r).slice(0, 500));
+  });
+  ["error", "warn"].forEach(function (k) {
+    var oc = console[k];
+    if (!oc) return;
+    console[k] = function () {
+      try { _send("CONSOLE-" + k, Array.prototype.slice.call(arguments).map(function (a) {
+        try { return typeof a === "string" ? a : (a && a.message) || JSON.stringify(a); } catch (e) { return String(a); }
+      }).join(" ").slice(0, 400)); } catch (e) {}
+      return oc.apply(console, arguments);
+    };
+  });
+  // fetch to /gv/ : report failures
+  var _f2 = window.fetch;
+  if (_f2) {
+    window.fetch = function (input) {
+      var raw = typeof input === "string" ? input : (input && input.url) || "";
+      var isGv = /\/gv\//.test(raw) || /googlevideo/.test(raw);
+      var p = _f2.apply(this, arguments);
+      if (isGv) {
+        _send("GV-FETCH", String(raw).slice(0, 140));
+        p.then(function (r) { _send("GV-RESP", r.status + " " + String(raw).slice(0, 100)); },
+               function (er) { _send("GV-FAIL", String(er) + " " + String(raw).slice(0, 100)); });
+      }
+      return p;
+    };
+  }
+  // environment / capability snapshot
+  setTimeout(function () {
+    var ms = window.MediaSource, caps = {};
+    ["video/mp4; codecs=\"avc1.4d401f\"", "video/webm; codecs=\"vp9\"", "video/webm; codecs=\"vp8\"",
+     "video/mp4; codecs=\"av01.0.05M.08\"", "audio/mp4; codecs=\"mp4a.40.2\"",
+     "audio/webm; codecs=\"opus\"", "video/mp4; codecs=\"hev1.1.6.L93.B0\""].forEach(function (t) {
+      try { caps[t] = ms ? ms.isTypeSupported(t) : "noMS"; } catch (e) { caps[t] = "err"; }
+    });
+    var stream = "?";
+    try { stream = typeof ReadableStream + "/" + typeof TransformStream; } catch (e) {}
+    _send("ENV", { ua: navigator.userAgent, ms: !!ms, mms: !!window.ManagedMediaSource, caps: caps,
+      streams: stream, sw: !!navigator.serviceWorker, wasm: typeof WebAssembly,
+      eme: !!navigator.requestMediaKeySystemAccess, tv: location.pathname });
+  }, 1500);
 })();
