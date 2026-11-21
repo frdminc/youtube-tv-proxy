@@ -1,0 +1,51 @@
+# H2 front proxy for proxy.py (reuses the self-signed app/cert.pem + key.pem,
+# so the Show's stored certificate exception keeps working).
+#
+# Why: Chromium refuses a streaming-body fetch (SABR initplayback POST) unless
+# the connection is HTTP/2, and proxy.py's stdlib TLS listener only speaks
+# HTTP/1.1 (net::ERR_ALPN_NEGOTIATION_FAILED). Caddy terminates TLS with ALPN
+# h2 + http/1.1 and talks HTTP/1.1 to proxy.py on loopback.
+#
+# Container defaults are the values after ":"; tests override them via env.
+{
+	admin off
+	auto_https off
+	log {
+		output stderr
+		level WARN
+	}
+	servers {
+		# no h3: UDP is not exposed, and we must not advertise Alt-Svc
+		protocols h1 h2
+		timeouts {
+			read_header 30s
+			idle 600s
+			# read_body / write left at 0 (none): long streaming bodies
+		}
+	}
+}
+
+https://:{$YTV_LISTEN:33733} {
+	# all IPv4 interfaces in the container (proxy.py's old listener was too);
+	# local tests set YTV_BIND=127.0.0.1
+	bind {$YTV_BIND:0.0.0.0}
+	tls {$YTV_CERT:/app/cert.pem} {$YTV_KEY:/app/key.pem}
+
+	# proxy.py sets its own Server; do not add Caddy's
+	header -Server
+
+	# request_buffers is off by default: request bodies stream through.
+	# WebSocket upgrades (/ws/<host>/ tunnel) are proxied automatically;
+	# X-Forwarded-For is set by reverse_proxy (client-supplied value is
+	# replaced because no trusted_proxies are configured).
+	reverse_proxy {$YTV_UPSTREAM:127.0.0.1:33734} {
+		flush_interval -1
+		transport http {
+			versions 1.1
+			dial_timeout 10s
+			response_header_timeout 600s
+			read_timeout 600s
+			write_timeout 600s
+		}
+	}
+}

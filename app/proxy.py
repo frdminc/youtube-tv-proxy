@@ -15,7 +15,9 @@ One process, stdlib only. Serves https://ytv.sipb.cloud:33733 (http when TLS=0):
 """
 
 import hashlib
+import hmac
 import http.client
+import ipaddress
 import os
 import re
 import ssl
@@ -29,7 +31,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # googlevideo/youtube URLs on an https page may not point at http:// (blocked
 # as mixed content, and the TLS port does not answer plain HTTP anyway).
 TLS_ON = os.environ.get("TLS", "1") == "1"
-PUB = ("https" if TLS_ON else "http") + "://ytv.sipb.cloud:33733"
+# Behind the Caddy front proxy (TLS=0) the browser-facing origin is still
+# https, so PUBLIC_SCHEME overrides the TLS-derived scheme.
+PUB_SCHEME = os.environ.get("PUBLIC_SCHEME") or ("https" if TLS_ON else "http")
+PUB = PUB_SCHEME + "://ytv.sipb.cloud:33733"
 PUB_B = PUB.encode()
 PUB_HOSTONLY = b"ytv.sipb.cloud:33733"
 
@@ -37,14 +42,18 @@ TV_UA = ("Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 "
          "(KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36")
 
 GATE_COOKIE_NAME = "ytvgate"
-GATE_COOKIE_VALUE = "kafkakafka110"
+# No literal secret lives in this file. build.sh (gate_init.py) writes the
+# sha256 of the /gate password and a random cookie secret into gitignored
+# files; the gate cookie value is HMAC-SHA256(cookie secret, label).
+GATE_COOKIE_LABEL = b"ytv-gate-v1"
 GATE_USER = "ytv"
 GATE_HASH_FILE = os.environ.get("GATE_HASH", "/app/gate_hash.txt")
+GATE_SECRET_FILE = os.environ.get("GATE_SECRET", "/app/gate_secret.txt")
 GATE_HTML = os.environ.get("GATE_HTML", "/app/gate.html")
 SHIM_PATH = os.environ.get("SHIM_PATH", "/app/shim.js")
 
 TOKEN_FILE = "/srv/tvtokens/response.json"     # one-shot delivery hatch
-LOG_PATH = "/var/log/nginx/req.log"            # ytv_logs volume
+LOG_PATH = os.environ.get("LOG_PATH", "/var/log/nginx/req.log")  # ytv_logs volume
 
 UPSTREAM = "www.youtube.com"
 GV_RE = re.compile(rb'https?://([A-Za-z0-9.\-]+\.googlevideo\.com)')
@@ -92,13 +101,55 @@ def log(msg):
             pass
 
 
-def gate_password_ok(pw):
+# Auth material never reaches the log: AUTH bodies are cut to AUTH_LOG_MAX
+# bytes and token-like values are replaced before cutting.
+AUTH_LOG_MAX = 40
+_SECRET_KEYS = ("access_token|refresh_token|id_token|client_secret|"
+                "device_code|loungeIdToken")
+_SECRET_RE = re.compile(
+    r"""((?:%s)["']?\s*[:=]\s*["']?)[^"'&,\s}]+""" % _SECRET_KEYS,
+    re.IGNORECASE)
+
+
+def redact(text):
+    return _SECRET_RE.sub(lambda m: m.group(1) + "<redacted>", text)
+
+
+def auth_log_body(body):
+    """Bytes safe to log for an AUTH request/response body."""
+    text = body.decode("latin-1")
+    return redact(text).encode("latin-1")[:AUTH_LOG_MAX]
+
+
+def _read_secret_file(path):
     try:
-        with open(GATE_HASH_FILE) as f:
-            want = f.read().strip()
+        with open(path) as f:
+            value = f.read().strip()
     except OSError:
+        return None
+    return value or None
+
+
+def gate_cookie_value():
+    """HMAC(cookie secret, label); None when the secret file is missing."""
+    secret = _read_secret_file(GATE_SECRET_FILE)
+    if secret is None:
+        return None
+    return hmac.new(secret.encode(), GATE_COOKIE_LABEL,
+                    hashlib.sha256).hexdigest()
+
+
+def gate_configured():
+    return (_read_secret_file(GATE_HASH_FILE) is not None
+            and _read_secret_file(GATE_SECRET_FILE) is not None)
+
+
+def gate_password_ok(pw):
+    want = _read_secret_file(GATE_HASH_FILE)
+    if want is None:
         return False
-    return hashlib.sha256(pw.encode()).hexdigest() == want
+    return hmac.compare_digest(
+        hashlib.sha256(pw.encode()).hexdigest().encode(), want.encode())
 
 
 def rewrite_body(body, ctype=""):
@@ -122,6 +173,27 @@ def rewrite_body(body, ctype=""):
         else:
             body = shim + body
     return body
+
+
+# Headers send_rewritten() / send_response() set themselves. Forwarding
+# upstream's copy as well produced duplicated Content-Type ("a, a"), Server,
+# Date and Cache-Control on /youtubei/v1/player responses.
+OWN_RES_HEADERS = ("content-type", "content-length", "cache-control",
+                   "server", "date")
+
+
+def forwardable_headers(upstream_headers):
+    """Split upstream headers into (passthrough pairs, rewritten cookies)."""
+    out, cookies = [], []
+    for name, value in upstream_headers:
+        low = name.lower()
+        if low == "set-cookie":
+            cookies.append(rewrite_set_cookie(value))
+        elif low in STRIP_RES_HEADERS or low in OWN_RES_HEADERS:
+            continue
+        else:
+            out.append((name, value))
+    return out, cookies
 
 
 def rewrite_set_cookie(value):
@@ -168,11 +240,28 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def client_ip(self):
+        """The real client address. Behind Caddy the TCP peer is loopback and
+        Caddy sets X-Forwarded-For (replacing any client-supplied value), so
+        the header is trusted only when the peer is 127.0.0.1/::1."""
+        peer = self.client_address[0]
+        if peer in ("127.0.0.1", "::1"):
+            last = self.headers.get("X-Forwarded-For", "").split(",")[-1]
+            try:
+                return str(ipaddress.ip_address(last.strip()))
+            except ValueError:
+                pass
+        return peer
+
     def has_gate_cookie(self):
+        want = gate_cookie_value()
+        if want is None:  # fail closed: no cookie secret configured
+            return False
         cookie = self.headers.get("Cookie", "")
         for part in cookie.split(";"):
             k, _, v = part.strip().partition("=")
-            if k == GATE_COOKIE_NAME and v == GATE_COOKIE_VALUE:
+            if k == GATE_COOKIE_NAME and hmac.compare_digest(
+                    v.encode("utf-8", "replace"), want.encode()):
                 return True
         return False
 
@@ -257,8 +346,8 @@ class Handler(BaseHTTPRequestHandler):
         # Full visibility on auth/lounge traffic (these decide sign-in).
         if "oauth" in path_q or "lounge" in path_q.lower():
             log("%s AUTH-REQ %s %s body=%r"
-                % (self.client_address[0], self.command, path_q[:70],
-                   body[:400]))
+                % (self.client_ip(), self.command,
+                   redact(path_q)[:70], auth_log_body(body)))
         try:
             conn = http.client.HTTPSConnection(host, timeout=600,
                                                context=SSL_CTX)
@@ -277,7 +366,8 @@ class Handler(BaseHTTPRequestHandler):
             resp.read()
             conn.close()
             log("%s %s -> mask400 body=%r"
-                % (self.client_address[0], path_q[:60], body[:300]))
+                % (self.client_ip(), redact(path_q)[:60],
+                   auth_log_body(body)))
             self.send_bytes(200, "application/json",
                             b'{"error": "authorization_pending",'
                             b' "error_description": "Precondition Required"}')
@@ -297,7 +387,7 @@ class Handler(BaseHTTPRequestHandler):
                     log("%s PLAYER %s -> status=%s reason=%r "
                         "streamingData_keys=%s formats=%s drm=%d sabr=%s "
                         "cookie_fwd=%s bearer_fwd=%s"
-                        % (self.client_address[0], path_q[:60],
+                        % (self.client_ip(), redact(path_q)[:60],
                            ps.get("status"), str(ps.get("reason"))[:80],
                            list(sd.keys()), len(fmts),
                            sum(1 for f in fmts if f.get("drmFamilies")
@@ -308,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
                             ).lower().startswith("bearer ")))
                 except Exception as e:
                     log("%s PLAYER %s parse-err %s"
-                        % (self.client_address[0], path_q[:60], e))
+                        % (self.client_ip(), redact(path_q)[:60], e))
             self.send_rewritten(status, resp, ctype, data)
             return resp, conn
 
@@ -318,7 +408,8 @@ class Handler(BaseHTTPRequestHandler):
             data = resp.read()
             conn.close()
             log("%s AUTH-RSP %s -> %d body=%r"
-                % (self.client_address[0], path_q[:70], status, data[:300]))
+                % (self.client_ip(), redact(path_q)[:70], status,
+                   auth_log_body(data)))
             self.send_response(status)
             self.send_header("Content-Type",
                              resp.getheader("Content-Type")
@@ -352,19 +443,15 @@ class Handler(BaseHTTPRequestHandler):
         return resp, conn
 
     def send_rewritten(self, status, resp, ctype, data):
-        self.send_response(status)
+        self.send_response(status)  # also emits Server and Date
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        for name, value in resp.getheaders():
-            low = name.lower()
-            if low in STRIP_RES_HEADERS or low == "set-cookie":
-                continue
+        passthrough, cookies = forwardable_headers(resp.getheaders())
+        for name, value in passthrough:
             self.send_header(name, value)
-        for value in resp.getheaders():
-            if value[0].lower() == "set-cookie":
-                self.send_header("Set-Cookie",
-                                 rewrite_set_cookie(value[1]))
+        for value in cookies:
+            self.send_header("Set-Cookie", value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -422,7 +509,11 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             self.send_header(hl.split(b":", 1)[0].decode("latin-1").strip(),
                              hl.split(b":", 1)[1].decode("latin-1").strip())
-        self.send_header("Connection", "close")
+        # Caddy (Go's ReverseProxy) only completes a protocol switch when the
+        # 101 carries "Connection: Upgrade"; "close" there made it answer 502.
+        self.send_header("Connection",
+                         "Upgrade" if b" 101 " in status_line + b" "
+                         else "close")
         self.end_headers()
         if rest:
             try:
@@ -457,15 +548,15 @@ class Handler(BaseHTTPRequestHandler):
             tls.close()
         except OSError:
             pass
-        log("%s WS %s%s closed" % (self.client_address[0], target_host,
-                                   path_q[:60]))
+        log("%s WS %s%s closed" % (self.client_ip(), target_host,
+                                   redact(path_q)[:60]))
 
     def route(self):
         parsed = urllib.parse.urlsplit(self.path)
         path = parsed.path
         query = parsed.query
         path_q = self.path if query else path
-        rip = self.client_address[0]
+        rip = self.client_ip()
 
         if path == "/healthz":
             return self.send_bytes(200, "text/plain", b"ok\n")
@@ -480,11 +571,15 @@ class Handler(BaseHTTPRequestHandler):
                 js = b""
             return self.send_bytes(200, "application/javascript", js)
         if path == "/echo":
-            body = ("remote_addr=%s\nxff=%s\n"
-                    % (rip, self.headers.get("X-Forwarded-For", ""))).encode()
+            body = ("remote_addr=%s\npeer=%s\nxff=%s\n"
+                    % (rip, self.client_address[0],
+                       self.headers.get("X-Forwarded-For", ""))).encode()
             return self.send_bytes(200, "text/plain", body)
 
         if path == "/gate":
+            if not gate_configured():  # fail closed, never open
+                return self.send_bytes(503, "text/plain",
+                                       b"gate not configured\n")
             auth = self.headers.get("Authorization", "")
             ok = False
             if auth.startswith("Basic "):
@@ -502,8 +597,9 @@ class Handler(BaseHTTPRequestHandler):
             with open(GATE_HTML, "rb") as f:
                 html = f.read()
             return self.send_bytes(200, "text/html", html, extra_headers=[
-                ("Set-Cookie", "%s=%s; Path=/; Max-Age=31536000; SameSite=Lax"
-                 % (GATE_COOKIE_NAME, GATE_COOKIE_VALUE))])
+                ("Set-Cookie",
+                 "%s=%s; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly"
+                 % (GATE_COOKIE_NAME, gate_cookie_value()))])
 
         if path.startswith("/gv/"):
             rest = path[len("/gv/"):]
@@ -553,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
         # /tv, static, youtubei APIs, everything else
         resp, _ = self.proxy(UPSTREAM, path_q)
         if resp:
-            log("%s %s -> %s" % (rip, path_q[:90], resp.status))
+            log("%s %s -> %s" % (rip, redact(path_q)[:90], resp.status))
 
     do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_OPTIONS = route
 
@@ -568,7 +664,10 @@ def base64_decode(s):
 
 def main():
     port = int(os.environ.get("PORT", "33733"))
-    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    # BIND=127.0.0.1 when Caddy fronts us: only the loopback peer may set
+    # X-Forwarded-For, and nothing else can reach the plain-HTTP listener.
+    httpd = ThreadingHTTPServer((os.environ.get("BIND", "0.0.0.0"), port),
+                                Handler)
     httpd.daemon_threads = True
     # Self-signed TLS on the exposed port (djbclark's call 2026-11-16: the
     # Show accepts the bad cert). TLS=0 reverts to plain HTTP.

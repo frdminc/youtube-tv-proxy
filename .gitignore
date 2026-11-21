@@ -1,7 +1,10 @@
 # Baked into the image at build time, never committed (public repo).
 etc/nginx/.htpasswd
 app/gate_hash.txt
+app/gate_secret.txt
+.gate_password
 layer.tar
+build/
 app/__pycache__/
 __pycache__/
 app/cert.pem

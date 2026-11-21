@@ -1,0 +1,174 @@
+"""Unit tests for app/proxy.py (stdlib unittest, no sockets, no network).
+
+  python3 -B -m unittest discover -s tests
+"""
+import hashlib
+import hmac
+import io
+import os
+import sys
+import tempfile
+import unittest
+from email.parser import BytesParser
+
+sys.dont_write_bytecode = True  # app/__pycache__ is tracked: never rewrite it
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+import proxy  # noqa: E402
+
+
+class FakeResp:
+    def __init__(self, headers):
+        self._h = headers
+
+    def getheaders(self):
+        return self._h
+
+
+def make_handler(headers=None, peer="127.0.0.1"):
+    h = proxy.Handler.__new__(proxy.Handler)
+    h.wfile = io.BytesIO()
+    h.request_version = "HTTP/1.1"
+    h.requestline = "GET / HTTP/1.1"
+    h.command = "GET"
+    h.client_address = (peer, 5555)
+    h.headers = BytesParser().parsebytes(
+        "".join("%s: %s\r\n" % kv for kv in (headers or [])).encode()
+        + b"\r\n")
+    return h
+
+
+def parse_head(raw):
+    head = raw.split(b"\r\n\r\n", 1)[0]
+    lines = head.split(b"\r\n")[1:]
+    return [tuple(x.strip().decode() for x in ln.split(b":", 1))
+            for ln in lines]
+
+
+class DedupeHeaders(unittest.TestCase):
+    def test_player_response_headers_sent_once(self):
+        upstream = [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Content-Length", "999"),
+            ("Server", "ESF"),
+            ("Date", "Sat, 21 Nov 2026 00:00:00 GMT"),
+            ("Cache-Control", "private"),
+            ("Vary", "Origin"),
+            ("Vary", "X-Origin"),
+            ("Connection", "close"),
+            ("Alt-Svc", "h3=:443"),
+            ("Set-Cookie", "A=1; Domain=.youtube.com; Secure; SameSite=None"),
+            ("Set-Cookie", "B=2; Secure"),
+        ]
+        h = make_handler()
+        h.send_rewritten(200, FakeResp(upstream),
+                         "application/json; charset=utf-8", b"{}")
+        pairs = parse_head(h.wfile.getvalue())
+        names = [n.lower() for n, _ in pairs]
+        for once in ("content-type", "content-length", "server", "date",
+                     "cache-control"):
+            self.assertEqual(names.count(once), 1, once)
+        self.assertEqual(dict(pairs)["Content-Type"],
+                         "application/json; charset=utf-8")
+        self.assertEqual(dict(pairs)["Content-Length"], "2")
+        self.assertEqual(dict(pairs)["Cache-Control"], "no-store")
+        self.assertEqual(dict(pairs)["Server"], "ytv")  # ours, not ESF
+        self.assertEqual(names.count("vary"), 2)          # legit repeats kept
+        self.assertNotIn("alt-svc", names)
+        self.assertNotIn("connection", names)
+        cookies = [v for n, v in pairs if n.lower() == "set-cookie"]
+        self.assertEqual(len(cookies), 2)
+        self.assertTrue(all("Secure" not in c for c in cookies))
+        self.assertTrue(h.wfile.getvalue().endswith(b"\r\n\r\n{}"))
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hash = os.path.join(self.tmp.name, "gate_hash.txt")
+        self.secret = os.path.join(self.tmp.name, "gate_secret.txt")
+        self._old = (proxy.GATE_HASH_FILE, proxy.GATE_SECRET_FILE)
+        proxy.GATE_HASH_FILE, proxy.GATE_SECRET_FILE = self.hash, self.secret
+
+    def tearDown(self):
+        proxy.GATE_HASH_FILE, proxy.GATE_SECRET_FILE = self._old
+        self.tmp.cleanup()
+
+    def put(self, path, text):
+        with open(path, "w") as f:
+            f.write(text + "\n")
+
+    def test_cookie_is_hmac_of_label(self):
+        self.put(self.secret, "s3cret")
+        want = hmac.new(b"s3cret", b"ytv-gate-v1", hashlib.sha256).hexdigest()
+        self.assertEqual(proxy.gate_cookie_value(), want)
+        ok = make_handler([("Cookie", "x=1; ytvgate=%s" % want)])
+        bad = make_handler([("Cookie", "ytvgate=s3cret")])
+        none = make_handler()
+        self.assertTrue(ok.has_gate_cookie())
+        self.assertFalse(bad.has_gate_cookie())
+        self.assertFalse(none.has_gate_cookie())
+
+    def test_fail_closed_without_secret(self):
+        self.assertIsNone(proxy.gate_cookie_value())
+        self.assertFalse(proxy.gate_configured())
+        h = make_handler([("Cookie", "ytvgate=")])
+        self.assertFalse(h.has_gate_cookie())
+        self.put(self.hash, hashlib.sha256(b"pw").hexdigest())
+        self.assertFalse(proxy.gate_configured())     # secret still missing
+        self.assertTrue(proxy.gate_password_ok("pw"))
+        os.remove(self.hash)
+        self.assertFalse(proxy.gate_password_ok("pw"))
+
+    def test_password_check(self):
+        self.put(self.hash, hashlib.sha256(b"right").hexdigest())
+        self.assertTrue(proxy.gate_password_ok("right"))
+        self.assertFalse(proxy.gate_password_ok("wrong"))
+
+    def test_gate_route_503_when_unconfigured(self):
+        h = make_handler()
+        h.path = "/gate"
+        proxy.Handler.route(h)
+        self.assertTrue(h.wfile.getvalue().startswith(b"HTTP/1.1 503"))
+
+    def test_no_literal_secret_in_source(self):
+        with open(proxy.__file__) as f:
+            src = f.read()
+        self.assertNotIn("GATE_COOKIE_VALUE", src)
+
+
+class ClientIp(unittest.TestCase):
+    def test_xff_trusted_only_from_loopback(self):
+        h = make_handler([("X-Forwarded-For", "203.0.113.9")], "127.0.0.1")
+        self.assertEqual(h.client_ip(), "203.0.113.9")
+        h = make_handler([("X-Forwarded-For", "1.1.1.1, 203.0.113.9")])
+        self.assertEqual(h.client_ip(), "203.0.113.9")  # rightmost = Caddy's
+        h = make_handler([("X-Forwarded-For", "203.0.113.9")], "198.51.100.7")
+        self.assertEqual(h.client_ip(), "198.51.100.7")
+        h = make_handler([("X-Forwarded-For", "garbage")], "127.0.0.1")
+        self.assertEqual(h.client_ip(), "127.0.0.1")
+        self.assertEqual(make_handler().client_ip(), "127.0.0.1")
+
+
+class AuthLogging(unittest.TestCase):
+    def test_truncated_and_redacted(self):
+        body = (b'{"access_token": "ya29.SECRETSECRETSECRET", '
+                b'"refresh_token":"1//0gREFRESHREFRESH", "expires_in": 3599}')
+        out = proxy.auth_log_body(body)
+        self.assertLessEqual(len(out), 40)
+        self.assertNotIn(b"SECRET", out)
+        self.assertNotIn(b"REFRESH", out)
+        self.assertIn(b"<redacted>", out)
+
+    def test_form_encoded_and_cut(self):
+        out = proxy.auth_log_body(b"grant_type=refresh_token&refresh_token="
+                                  b"1%2F%2FTOPSECRET&client_id=x" * 3)
+        self.assertLessEqual(len(out), 40)
+        self.assertNotIn(b"TOPSECRET", out)
+
+    def test_redact_text_and_path(self):
+        self.assertNotIn("TOK", proxy.redact("/lounge/bc?loungeIdToken=TOK1&a=2"))
+        self.assertEqual(len(proxy.auth_log_body(b"x" * 500)), 40)
+
+
+if __name__ == "__main__":
+    unittest.main()
