@@ -70,8 +70,8 @@ proxy.py features:
   config; the failures were first mixed content (http-scheme rewrites on an
   https page) and then ALPN/HTTP2 (above). With the Caddy front, headless
   Chrome on a local copy gets HTTP 200 on the `initplayback` POST over h2
-  and `<video>.currentTime` advances. Not yet confirmed on the Show itself:
-  only the operator can run that cast/play check. Cosmetic: some icons
+  and `<video>.currentTime` advances. Confirmed on the Show (2026-11-21):
+  phone cast plays video (`videoplayback` 200s from the Show in the log). Cosmetic: some icons
   render as X-boxes on Silk (sprite/WebP handling).
 
 ## Build and deploy
