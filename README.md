@@ -1,5 +1,7 @@
 # youtube-tv-proxy
 
+**YTV: The YouTube LeanBack hack - Cast to your Echo Show (or maybe anything, try it and let me know!)**
+
 Makes YouTube's Leanback TV web app (`youtube.com/tv`) usable from any
 browser — built for the Echo Show 8 (3rd gen, "rhodes"), whose Fire OS has
 ADB/sideload patched out, via its Silk browser. Primary goal: cast from the
