@@ -76,7 +76,7 @@
     var n = 0, XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
     return function (tag, data) {
       try {
-        if (++n > 80) return;
+        if (++n > 250) return;
         var s = tag + " " + (typeof data === "string" ? data : JSON.stringify(data));
         var x = new XMLHttpRequest();
         XO.call(x, "POST", "/__dbg");
@@ -138,4 +138,42 @@
       streams: stream, sw: !!navigator.serviceWorker, wasm: typeof WebAssembly,
       eme: !!navigator.requestMediaKeySystemAccess, tv: location.pathname });
   }, 1500);
+
+  // ---- media/network tracing (diagnostics for "player never fetches") ----
+  ["loadstart","loadedmetadata","waiting","stalled","suspend","emptied","abort","canplay","playing","pause","error"].forEach(function (ev) {
+    window.addEventListener(ev, function (e) {
+      var v = e.target;
+      if (!v || !v.tagName || (v.tagName !== "VIDEO" && v.tagName !== "AUDIO")) return;
+      _send("MEDIA", { ev: ev, rs: v.readyState, ns: v.networkState, t: Math.round(v.currentTime * 10) / 10,
+        src: String(v.currentSrc || v.src || "").slice(0, 30), err: v.error && (v.error.code + ":" + v.error.message) });
+    }, true);
+  });
+  try {
+    var MS = window.MediaSource;
+    if (MS && MS.prototype) {
+      var oas = MS.prototype.addSourceBuffer;
+      MS.prototype.addSourceBuffer = function (t) { _send("MSE-ADD", String(t)); return oas.apply(this, arguments); };
+      var oee = MS.prototype.endOfStream;
+      MS.prototype.endOfStream = function (r) { _send("MSE-END", String(r)); return oee.apply(this, arguments); };
+    }
+    var oco = URL.createObjectURL;
+    URL.createObjectURL = function (o) { _send("OBJURL", o && o.constructor && o.constructor.name); return oco.apply(this, arguments); };
+  } catch (e) {}
+  ["Worker", "SharedWorker"].forEach(function (k) {
+    var OW2 = window[k];
+    if (!OW2) return;
+    window[k] = function (u) { _send("WORKER", k + " " + String(u).slice(0, 100)); return new (Function.prototype.bind.apply(OW2, [null].concat(Array.prototype.slice.call(arguments))))(); };
+    window[k].prototype = OW2.prototype;
+  });
+  try {
+    new PerformanceObserver(function (list) {
+      list.getEntries().forEach(function (en) {
+        var n = en.name || "";
+        var u = new URL(n, location.origin);
+        if (u.origin === location.origin && n.indexOf("/gv/") < 0) return;
+        _send("RES", { h: u.hostname.slice(0, 40), p: u.pathname.slice(0, 40), it: en.initiatorType,
+          st: en.responseStatus, d: Math.round(en.duration), sz: en.transferSize });
+      });
+    }).observe({ type: "resource", buffered: true });
+  } catch (e) {}
 })();

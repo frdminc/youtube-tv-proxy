@@ -121,7 +121,7 @@ for `--entrypoint`/`--cmd` and cannot clear a base CMD.
 `shim.js` (injected in the TV page) sends page errors, `<video>` errors,
 `/gv/` fetch results and a capability snapshot (MediaSource codecs, streams,
 user agent) to `POST /__dbg`; the proxy logs them as `DBG …` lines (gate
-cookie required, tokens redacted, 80 beacons per page load). The full YouTube
+cookie required, tokens redacted, 250 beacons per page load). The full YouTube
 playback-error query (`/api/stats/qoe`) is logged as `QOE …`. Read them:
 `hyades tmprun 'grep -a " DBG \| QOE \| PLAYER " /mnt/ytv_logs/req.log | tail -40'`.
 
