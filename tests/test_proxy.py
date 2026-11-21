@@ -214,24 +214,9 @@ class PlayerPathTest(unittest.TestCase):
         out = proxy.rewrite_body(self.URL, keep_gv=True)
         self.assertIn(b"https://rr1---sn-x.googlevideo.com/videoplayback", out)
 
-    def test_strip_json_key_nested(self):
-        obj = {"a": {"onesieHotConfig": {"k": 1}}, "b": [{"onesieHotConfig": 2}]}
-        self.assertEqual(proxy.strip_json_key(obj, "onesieHotConfig"), 2)
-        self.assertEqual(obj, {"a": {}, "b": [{}]})
-
-    def test_tv_config_filter(self):
+    def test_tv_config_filter_never_changes_body(self):
         data = b")]}'\n" + b'{"x":{"onesieHotConfig":{"k":1}},"y":2}'
-        old = proxy.STRIP_ONESIE
-        try:
-            proxy.STRIP_ONESIE = False
-            self.assertEqual(proxy.tv_config_filter(data), data)
-            proxy.STRIP_ONESIE = True
-            out = proxy.tv_config_filter(data)
-            self.assertTrue(out.startswith(b")]}'\n"))
-            self.assertNotIn(b"onesieHotConfig", out)
-            self.assertIn(b'"y":2', out)
-        finally:
-            proxy.STRIP_ONESIE = old
+        self.assertEqual(proxy.tv_config_filter(data), data)
 
     def test_player_ctx_allowlist(self):
         body = (b'{"videoId":"SECRET","params":"abcd","racyCheckOk":true,'

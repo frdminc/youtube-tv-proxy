@@ -125,12 +125,40 @@ cookie required, tokens redacted, 250 beacons per page load). The full YouTube
 playback-error query (`/api/stats/qoe`) is logged as `QOE …`. Read them:
 `hyades tmprun 'grep -a " DBG \| QOE \| PLAYER " /mnt/ytv_logs/req.log | tail -40'`.
 
-**Known intermittent failure.** Sometimes the player gets `status=OK` and then
-never requests media (buffers ~10 s, then "Something went wrong"). In working
-runs the page first calls Google directly for attestation (BotGuard script at
-`www.google.com/js/th/…` and `jnn-pa.googleapis.com/…/waa.v1.Waa/GenerateIT`),
-visible as `DBG RES` lines. If those are missing or fail (`st` 0), suspect
-the attestation step in the TV browser, not the proxy relay.
+**Known intermittent failure.** Roughly half of the loads on the Echo Show 8
+fail: the player gets `status=OK` from `/youtubei/v1/player`, never requests
+any media, buffers about 10 s and shows "Something went wrong". An analysis of
+the player code and the logs (2026-11-21, not yet proven) found the split is
+the route the player takes, not attestation:
+
+- Working loads use the **Onesie** route: an encrypted POST to
+  `<googlevideo host>/initplayback` returns the player response and the first
+  media in one reply, so playback starts.
+- Failing loads use the **plain** `/youtubei/v1/player` route (the player
+  retries it three times, 5 s apart, then errors at about 12 s) and never
+  produce a media request through the proxy.
+- `/tv_config` always offers `onesieHotConfig`, so the choice is made on the
+  client or by YouTube (an A/B on their side), not by anything the proxy
+  strips. **Do not strip `onesieHotConfig`**: tried 2026-11-21, the app reads
+  it without a check (`TypeError: Cannot read properties of undefined
+  (reading 'baseUrl')`) and the player page stays blank.
+- Attestation (`www.google.com/js/th/…`, `jnn-pa.googleapis.com/…/Waa/GenerateIT`)
+  happens at page load on both routes; it is a correlate, not the gate.
+
+The proxy now leaves `googlevideo` URLs in `/youtubei/v1/player` responses
+untouched (the shim reroutes them at request time; `YTV_REWRITE_PLAYER_GV=1`
+or `/__mode?gv=1` restores the old rewrite). Whether that makes the plain
+route play is still untested. Read a failing load from the log: `TVCFG`,
+`PLAYER … keep_gv=… ctx=…`, `DBG PROBE` (status, size and route of
+`/player` and `/tv_config`), `DBG PLAYERDBG` (the player's own debug text at
+1.5 s and 9 s) and `DBG FONT-RES` / `FONTS` (icon font loading).
+
+**Known cosmetic issues on the Show.** The control icons render as empty
+boxes (the `YouTubeIcons…Experiment` fonts come directly from
+`www.gstatic.com`; cause unknown, see the font probe lines), and the URL bar
+shows a red ✕ because the certificate is self-signed (issuer equals subject).
+YouTube's own "NO DEBUG ACCESS DOMAIN=…" label at the lower left is part of its
+web app, not ours.
 
 ## Gate password and rotation
 

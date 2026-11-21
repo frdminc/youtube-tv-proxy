@@ -244,4 +244,27 @@
     }
     return _xs.apply(this, arguments);
   };
+
+  // ---- icon font probe: which fonts the page asks for and whether they load ----
+  try {
+    new PerformanceObserver(function (list) {
+      list.getEntries().forEach(function (en) {
+        if (/\/fonts\/|\.woff|\.ttf/i.test(en.name || "")) {
+          _send("FONT-RES", { u: String(en.name).replace(/^https?:\/\//, "").slice(0, 200), it: en.initiatorType,
+            d: Math.round(en.duration), sz: en.transferSize, enc: en.encodedBodySize });
+        }
+      });
+    }).observe({ type: "resource", buffered: true });
+  } catch (e) {}
+  [3000, 12000].forEach(function (ms) {
+    setTimeout(function () {
+      try {
+        var out = [];
+        if (document.fonts && document.fonts.forEach) {
+          document.fonts.forEach(function (f) { out.push(f.family + ":" + f.status); });
+        }
+        _send("FONTS", { at: ms, n: out.length, list: out.slice(0, 20), ready: document.fonts && document.fonts.status });
+      } catch (e) { _send("FONTS", "err " + String(e).slice(0, 80)); }
+    }, ms);
+  });
 })();

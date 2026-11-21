@@ -161,24 +161,6 @@ def gate_password_ok(pw):
 # time (as it already does for the Onesie path, the one that plays). Set
 # YTV_REWRITE_PLAYER_GV=1 to restore the old rewriting.
 REWRITE_PLAYER_GV = os.environ.get("YTV_REWRITE_PLAYER_GV", "0") == "1"
-# Test switch: drop onesieHotConfig from /tv_config so the player always takes
-# the plain /youtubei/v1/player path (default off).
-STRIP_ONESIE = os.environ.get("YTV_STRIP_ONESIE", "0") == "1"
-
-
-def strip_json_key(obj, key):
-    """Delete `key` anywhere in parsed JSON; returns how many were removed."""
-    n = 0
-    if isinstance(obj, dict):
-        if key in obj:
-            del obj[key]
-            n += 1
-        for v in obj.values():
-            n += strip_json_key(v, key)
-    elif isinstance(obj, list):
-        for v in obj:
-            n += strip_json_key(v, key)
-    return n
 
 
 def player_ctx(body):
@@ -198,24 +180,11 @@ def player_ctx(body):
 
 
 def tv_config_filter(data):
-    """Log whether Onesie is offered; optionally remove it. Returns bytes."""
-    present = b"onesieHotConfig" in data
-    removed = 0
-    if present and STRIP_ONESIE:
-        prefix = b""
-        raw = data
-        if raw.startswith(b")]}'"):
-            prefix, _, raw = raw.partition(b"\n")
-            prefix += b"\n"
-        try:
-            import json as _json
-            obj = _json.loads(raw)
-            removed = strip_json_key(obj, "onesieHotConfig")
-            if removed:
-                data = prefix + _json.dumps(obj, separators=(",", ":")).encode()
-        except ValueError:
-            removed = -1
-    log("TVCFG onesie=%s stripped=%s len=%d" % (present, removed, len(data)))
+    """Log whether Onesie is offered (never changes the body). Removing
+    onesieHotConfig was tried 2026-11-21 and breaks the app: it reads the
+    block without checking it exists ('reading baseUrl' TypeError), so the
+    player page stays blank."""
+    log("TVCFG onesie=%s len=%d" % (b"onesieHotConfig" in data, len(data)))
     return data
 
 
@@ -693,18 +662,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/gate")
 
         if path == "/__mode":
-            global STRIP_ONESIE, REWRITE_PLAYER_GV
+            global REWRITE_PLAYER_GV  # noqa: PLW0603
             q = urllib.parse.parse_qs(query)
-            if "strip" in q:
-                STRIP_ONESIE = q["strip"][0] == "1"
             if "gv" in q:
                 REWRITE_PLAYER_GV = q["gv"][0] == "1"
-            log("%s MODE strip_onesie=%s rewrite_player_gv=%s"
-                % (rip, STRIP_ONESIE, REWRITE_PLAYER_GV))
+            log("%s MODE rewrite_player_gv=%s" % (rip, REWRITE_PLAYER_GV))
             return self.send_bytes(200, "text/plain", (
-                "strip_onesie=%s rewrite_player_gv=%s\n(in memory; reset on "
-                "restart; /__mode?strip=0|1&gv=0|1)\n"
-                % (STRIP_ONESIE, REWRITE_PLAYER_GV)).encode())
+                "rewrite_player_gv=%s\n(in memory; reset on restart; "
+                "/__mode?gv=0|1)\n" % REWRITE_PLAYER_GV).encode())
         if path == "/__dbg" and self.command == "POST":
             body = self.read_body_all()
             log("%s DBG %s" % (rip, redact(body.decode("utf-8", "replace"))[:1500]))
