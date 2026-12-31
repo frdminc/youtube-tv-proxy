@@ -261,5 +261,40 @@ class FontRelayTest(unittest.TestCase):
         self.assertTrue(h.wfile.getvalue().startswith(b"HTTP/1.1 403"))
 
 
+class RuntimeStartScriptTest(unittest.TestCase):
+    def test_start_sh_materializes_runtime_secrets_with_0600(self):
+        import subprocess
+        start_sh = os.path.join(os.path.dirname(__file__), "..", "app", "start.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            rt_dir = os.path.join(tmp, "rt")
+            missing_dir = os.path.join(tmp, "missing")
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "YTV_START_PREPARE_ONLY": "1",
+                "YTV_RUNTIME_SECRETS_DIR": rt_dir,
+                "GATE_HASH": os.path.join(missing_dir, "gate_hash.txt"),
+                "GATE_SECRET": os.path.join(missing_dir, "gate_secret.txt"),
+                "YTV_CERT": os.path.join(missing_dir, "cert.pem"),
+                "YTV_KEY": os.path.join(missing_dir, "key.pem"),
+                "YTV_GATE_PASSWORD": "unit-test-password",
+                "YTV_GATE_SECRET_VAL": "unit-test-cookie-secret",
+                "YTV_TLS_CERT_PEM": "CERT-DATA",
+                "YTV_TLS_KEY_PEM": "KEY-DATA",
+            }
+            subprocess.run(["/bin/sh", start_sh], env=env, check=True)
+            expected_hash = hashlib.sha256(b"unit-test-password").hexdigest()
+            with open(os.path.join(rt_dir, "gate_hash.txt")) as f:
+                self.assertEqual(f.read().strip(), expected_hash)
+            with open(os.path.join(rt_dir, "gate_secret.txt")) as f:
+                self.assertEqual(f.read().strip(), "unit-test-cookie-secret")
+            with open(os.path.join(rt_dir, "cert.pem")) as f:
+                self.assertEqual(f.read().strip(), "CERT-DATA")
+            with open(os.path.join(rt_dir, "key.pem")) as f:
+                self.assertEqual(f.read().strip(), "KEY-DATA")
+            self.assertEqual(os.stat(rt_dir).st_mode & 0o777, 0o700)
+            for fn in ("gate_hash.txt", "gate_secret.txt", "cert.pem", "key.pem"):
+                self.assertEqual(os.stat(os.path.join(rt_dir, fn)).st_mode & 0o777, 0o600, fn)
+
+
 if __name__ == "__main__":
     unittest.main()

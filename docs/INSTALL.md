@@ -4,8 +4,8 @@ This makes YouTube's TV app (Leanback, `youtube.com/tv`) usable from a browser
 that has no YouTube app: built for the Echo Show 8 (Fire OS, no ADB), whose
 Silk browser then plays video you cast from your phone ("Add a device" + TV
 code). It also works from any desktop browser. Time: about 20 minutes plus
-DNS. You need a [Hyades](https://hyades.mit.edu) account (SIPB, MIT) and a
-registry you can push to (examples use `forgejo.mit.edu`).
+DNS. You need a [Hyades](https://hyades.mit.edu) account (SIPB, MIT) or any
+container host, and a registry you can push to (examples use `ghcr.io`).
 
 ## 0. What you get
 
@@ -26,16 +26,19 @@ Also `openssl`, `python3`, `shasum`, `bash`. No Docker, podman or local VM
 is needed: the image is assembled with `crane` on top of
 `python:3.12-alpine` plus a pinned static Caddy.
 
-Log in to your registry once: `crane auth login forgejo.mit.edu -u USER` (a
-token with `write:package`). If you use the Hyades agent skill's
-`hyades-registry` wrapper, `build.sh` picks it up automatically.
+Log in to your registry once: `crane auth login ghcr.io -u USER` (a
+token with `write:packages`). You can also build a local Docker-loadable
+tarball without a registry via `YTV_OUTPUT_TAR=ytv.tar ./build.sh`, or run the
+prebuilt secret-free image `ghcr.io/frdminc/youtube-tv-proxy:latest` with
+runtime environment variables (`YTV_GATE_HASH_VAL` or `YTV_GATE_PASSWORD`,
+`YTV_GATE_SECRET_VAL`, `YTV_TLS_CERT_PEM`, `YTV_TLS_KEY_PEM`).
 
 ## 2. Choose your names
 
 | Setting | Default (author's) | Set it to |
 |---|---|---|
 | `YTV_HOST` | `ytv.sipb.cloud:33733` | the public `host:port` you will browse |
-| `YTV_IMAGE` | `forgejo.mit.edu/djbclark/youtube-tv-proxy` | a path you can push to, lower case |
+| `YTV_IMAGE` | `ghcr.io/frdminc/youtube-tv-proxy` | a path you can push to, lower case |
 | `YTV_VM` | `djbclark-ytv` | your Hyades microVM name |
 | `YTV_CERT_IP` | none | optional IP for the certificate's SAN |
 
@@ -52,14 +55,14 @@ password gate below is the only access control on `/tv`. For your own domain
 instead of `*.sipb.cloud`, ask `sipb-hyades-root@mit.edu`.
 
 ```bash
-export YTV_HOST=ytv.example.org:33733 YTV_IMAGE=forgejo.mit.edu/YOU/youtube-tv-proxy YTV_VM=you-ytv
+export YTV_HOST=ytv.example.org:33733 YTV_IMAGE=ghcr.io/YOU/youtube-tv-proxy YTV_VM=you-ytv
 ```
 
 ## 3. Build and push
 
 ```bash
-git clone https://forgejo.mit.edu/djbclark/youtube-tv-proxy && cd youtube-tv-proxy
-python3 -B -m unittest discover -s tests   # 13 tests, no network
+git clone https://github.com/frdminc/youtube-tv-proxy.git && cd youtube-tv-proxy
+python3 -B -m unittest discover -s tests   # stdlib unit tests, no network
 ./build.sh
 ```
 
@@ -90,7 +93,7 @@ author's live config is the same with `envs` empty, because the defaults are
 its own host name):
 
 ```json
-{ "image": "forgejo.mit.edu/YOU/youtube-tv-proxy",
+{ "image": "ghcr.io/YOU/youtube-tv-proxy",
   "ports": {},
   "volumes": {"ytv_logs": "/var/log/nginx", "ytv_tokens": "/srv/tvtokens"},
   "envs": {"YTV_HOST": "ytv.example.org:33733"},

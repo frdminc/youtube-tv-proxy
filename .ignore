@@ -1,0 +1,2 @@
+# Re-admit graft's local graph directory to ripgrep while keeping /graft/ gitignored.
+!/graft/

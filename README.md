@@ -31,10 +31,11 @@ account if you do not trust a datacenter IP with your main one.
 ## What is specific to djbclark
 
 Defaults in `proxy.py`, `build.sh` and `app/start.sh` are my deployment:
-host `ytv.sipb.cloud:33733`, image `forgejo.mit.edu/djbclark/youtube-tv-proxy`,
+host `ytv.sipb.cloud:33733`, image `ghcr.io/frdminc/youtube-tv-proxy`,
 microVM `djbclark-ytv`. Override them with `YTV_HOST`, `YTV_IMAGE` and
 `YTV_VM`. The gate password and certificate are mine and are not in the
-repository; `build.sh` makes yours.
+repository; `build.sh` makes yours (or pass them via runtime environment
+variables when running the public `ghcr.io/frdminc/youtube-tv-proxy` image).
 
 ## Architecture (2026-11-21: Caddy h2 front + Python stdlib proxy)
 
@@ -111,7 +112,15 @@ Caddy comes from the official `caddy:2.11.9` image (static linux/amd64
 binary, pinned by digest, checked by sha256) and lands in `/usr/local/bin`,
 not in `app/`. Entrypoint `/bin/sh /app/start.sh`.
 
-Commits publish via `git-forgejo -C ~/src/youtube-tv-proxy push origin master`.
+Commits publish via `git -C ~/src/youtube-tv-proxy push origin master`
+(`https://github.com/frdminc/youtube-tv-proxy`). GitHub Actions
+(`.github/workflows/ci.yml`) runs unit tests, secret scanning, and full OCI
+container builds + HTTP/2 smoke tests (including secret-backed verification
+against GitHub Actions secrets `YTV_GATE_PASSWORD`, `YTV_GATE_HASH`,
+`YTV_GATE_SECRET`, `YTV_TLS_CERT`, `YTV_TLS_KEY`), and publishes a secret-free
+image (`YTV_BAKE_SECRETS=0`) to `ghcr.io/frdminc/youtube-tv-proxy:latest`
+(configure at runtime with `YTV_GATE_HASH_VAL` or `YTV_GATE_PASSWORD`,
+`YTV_GATE_SECRET_VAL`, `YTV_TLS_CERT_PEM`, and `YTV_TLS_KEY_PEM`).
 Config: `ports: {}`, `exposeports: [33733]`, volumes `ytv_logs`, `ytv_tokens`.
 Gotchas: `hyades restart` does not re-pull (use `update`); the exposed port
 reaches the app on a console-remapped internal port; account quota is 10

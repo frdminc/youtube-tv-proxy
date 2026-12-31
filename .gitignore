@@ -9,3 +9,6 @@ app/__pycache__/
 __pycache__/
 app/cert.pem
 app/key.pem
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

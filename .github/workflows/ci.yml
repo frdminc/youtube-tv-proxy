@@ -1,0 +1,241 @@
+name: CI
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CRANE_VERSION: 0.22.1
+  CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  lint-and-test:
+    name: Lint, secret scan, and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          enable-cache: false
+
+      - name: Audit workflows with zizmor and scripts with ShellCheck
+        run: |
+          set -euo pipefail
+          uv run --no-project --no-config --with zizmor zizmor --offline .
+          shellcheck build.sh app/start.sh
+
+      - name: Scan git history with Gitleaks
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gitleaks.tgz" "$url"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "$RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact .
+
+      - name: Run Python unit tests
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s tests -v
+
+  build-and-smoke:
+    name: Build OCI images and HTTP/2 smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install crane ${{ env.CRANE_VERSION }} (checksum-verified)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          printf '%s  %s\n' "$CRANE_SHA256" "$RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          printf '%s\n' "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Build ephemeral secret-baked image and verify live HTTP/2 + gate auth
+        run: |
+          set -euo pipefail
+          YTV_HOST="localhost:33733" \
+            YTV_IMAGE="ytv-ci-ephemeral" \
+            YTV_OUTPUT_TAR="$RUNNER_TEMP/ytv-ephemeral.tar" \
+            ./build.sh
+          docker load -i "$RUNNER_TEMP/ytv-ephemeral.tar"
+          cid="$(docker run -d --rm -p 127.0.0.1:33733:33733 -e YTV_HOST=localhost:33733 ytv-ci-ephemeral:latest)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"
+          code_unauth="$(curl -sk --http2 -o /dev/null -w '%{http_code}' https://127.0.0.1:33733/gate)"
+          test "$code_unauth" = "401"
+          pw="$(tr -d '\r\n' < .gate_password)"
+          cookie_hdr="$(curl -sk --http2 -D - -o /dev/null -u "ytv:${pw}" https://127.0.0.1:33733/gate)"
+          printf '%s\n' "$cookie_hdr" | grep -qi '^set-cookie: ytvgate='
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          trap - EXIT
+
+      - name: Build secret-free image, assert zero secrets in layers, and verify runtime env secrets
+        run: |
+          set -euo pipefail
+          rm -f .gate_password app/gate_hash.txt app/gate_secret.txt app/cert.pem app/key.pem
+          YTV_BAKE_SECRETS=0 \
+            YTV_IMAGE="ytv-ci-clean" \
+            YTV_OUTPUT_TAR="$RUNNER_TEMP/ytv-clean.tar" \
+            ./build.sh
+          python3 - "$RUNNER_TEMP/ytv-clean.tar" <<'PY'
+          import sys, tarfile
+          forbidden = {"app/gate_hash.txt", "app/gate_secret.txt", "app/cert.pem", "app/key.pem", ".gate_password"}
+          with tarfile.open(sys.argv[1], "r") as outer:
+              for member in outer.getmembers():
+                  if member.name.endswith(".tar") or member.name.endswith(".tar.gz"):
+                      f = outer.extractfile(member)
+                      if f is None:
+                          continue
+                      with tarfile.open(fileobj=f, mode="r:*") as layer:
+                          names = {n.lstrip("./") for n in layer.getnames()}
+                          leaked = forbidden & names
+                          if leaked:
+                              raise SystemExit(f"forbidden secret files found in layer {member.name}: {sorted(leaked)}")
+          print("verified: zero secret or key files in clean OCI image layers")
+          PY
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -keyout "$RUNNER_TEMP/rt-key.pem" -out "$RUNNER_TEMP/rt-cert.pem" \
+            -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" >/dev/null 2>&1
+          docker load -i "$RUNNER_TEMP/ytv-clean.tar"
+          cid="$(docker run -d --rm -p 127.0.0.1:33733:33733 \
+            -e YTV_HOST=localhost:33733 \
+            -e YTV_GATE_PASSWORD=ci-runtime-pw \
+            -e YTV_GATE_SECRET_VAL=ci-runtime-cookie-secret \
+            -e YTV_TLS_CERT_PEM="$(cat "$RUNNER_TEMP/rt-cert.pem")" \
+            -e YTV_TLS_KEY_PEM="$(cat "$RUNNER_TEMP/rt-key.pem")" \
+            ytv-ci-clean:latest)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"
+          cookie_hdr="$(curl -sk --http2 -D - -o /dev/null -u "ytv:ci-runtime-pw" https://127.0.0.1:33733/gate)"
+          printf '%s\n' "$cookie_hdr" | grep -qi '^set-cookie: ytvgate='
+
+  publish-and-verify-secrets:
+    name: Verify GitHub Secrets build and publish clean GHCR image
+    needs: [lint-and-test, build-and-smoke]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install crane ${{ env.CRANE_VERSION }} (checksum-verified)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          printf '%s  %s\n' "$CRANE_SHA256" "$RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          printf '%s\n' "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Verify full deployable build with configured GitHub Secrets
+        env:
+          SEC_GATE_PASSWORD: ${{ secrets.YTV_GATE_PASSWORD }}
+          SEC_GATE_HASH: ${{ secrets.YTV_GATE_HASH }}
+          SEC_GATE_SECRET: ${{ secrets.YTV_GATE_SECRET }}
+          SEC_TLS_CERT: ${{ secrets.YTV_TLS_CERT }}
+          SEC_TLS_KEY: ${{ secrets.YTV_TLS_KEY }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SEC_GATE_PASSWORD" ] || [ -z "$SEC_GATE_SECRET" ] || [ -z "$SEC_TLS_CERT" ] || [ -z "$SEC_TLS_KEY" ]; then
+            if [ "$REPO_OWNER" = "frdminc" ]; then
+              echo "::error::Missing required YTV_* repository secrets on frdminc/youtube-tv-proxy" >&2
+              exit 1
+            fi
+            echo "Skipping secret-backed verification on fork without YTV_* secrets."
+            exit 0
+          fi
+          work="$RUNNER_TEMP/secret-build"
+          trap 'rm -rf "$work" "$RUNNER_TEMP/ytv-secret.tar"; docker rmi -f ytv-secret-verify:latest >/dev/null 2>&1 || true' EXIT
+          (umask 077 && mkdir -p "$work")
+          cp -Rp . "$work/"
+          (
+            umask 077
+            printf '%s\n' "$SEC_GATE_PASSWORD" > "$work/.gate_password"
+            if [ -n "$SEC_GATE_HASH" ]; then
+              printf '%s\n' "$SEC_GATE_HASH" > "$work/app/gate_hash.txt"
+            fi
+            printf '%s\n' "$SEC_GATE_SECRET" > "$work/app/gate_secret.txt"
+            printf '%s\n' "$SEC_TLS_CERT" > "$work/app/cert.pem"
+            printf '%s\n' "$SEC_TLS_KEY" > "$work/app/key.pem"
+          )
+          (
+            cd "$work"
+            YTV_IMAGE="ytv-secret-verify" \
+              YTV_OUTPUT_TAR="$RUNNER_TEMP/ytv-secret.tar" \
+              ./build.sh
+          )
+          docker load -i "$RUNNER_TEMP/ytv-secret.tar"
+          cid="$(docker run -d --rm -p 127.0.0.1:33733:33733 ytv-secret-verify:latest)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; rm -rf "$work" "$RUNNER_TEMP/ytv-secret.tar"; docker rmi -f ytv-secret-verify:latest >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"
+          pw="$(printf '%s' "$SEC_GATE_PASSWORD" | tr -d '\r\n')"
+          cookie_hdr="$(curl -sk --http2 -D - -o /dev/null -u "ytv:${pw}" https://127.0.0.1:33733/gate)"
+          printf '%s\n' "$cookie_hdr" | grep -qi '^set-cookie: ytvgate='
+          echo "verified: full secret-backed OCI image builds and passes HTTP/2 TLS + /gate auth"
+
+      - name: Publish secret-free image to GHCR
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_LC: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          img="ghcr.io/$(printf '%s' "$REPO_LC" | tr '[:upper:]' '[:lower:]')"
+          printf '%s\n' "$GHCR_TOKEN" | crane auth login ghcr.io -u "$GHCR_ACTOR" --password-stdin
+          rm -f .gate_password app/gate_hash.txt app/gate_secret.txt app/cert.pem app/key.pem
+          YTV_BAKE_SECRETS=0 YTV_IMAGE="$img" YTV_TAG="$COMMIT_SHA" ./build.sh
+          crane tag "$img:$COMMIT_SHA" latest
