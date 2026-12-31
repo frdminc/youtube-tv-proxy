@@ -130,11 +130,13 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
             -keyout "$RUNNER_TEMP/rt-key.pem" -out "$RUNNER_TEMP/rt-cert.pem" \
             -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" >/dev/null 2>&1
+          rt_pw="$(openssl rand -hex 12)"
+          rt_secret="$(openssl rand -hex 16)"
           docker load -i "$RUNNER_TEMP/ytv-clean.tar"
           cid="$(docker run -d --rm -p 127.0.0.1:33733:33733 \
             -e YTV_HOST=localhost:33733 \
-            -e YTV_GATE_PASSWORD=ci-runtime-pw \
-            -e YTV_GATE_SECRET_VAL=ci-runtime-cookie-secret \
+            -e YTV_GATE_PASSWORD="${rt_pw}" \
+            -e YTV_GATE_SECRET_VAL="${rt_secret}" \
             -e YTV_TLS_CERT_PEM="$(cat "$RUNNER_TEMP/rt-cert.pem")" \
             -e YTV_TLS_KEY_PEM="$(cat "$RUNNER_TEMP/rt-key.pem")" \
             ytv-ci-clean:latest)"
@@ -146,7 +148,7 @@ jobs:
             sleep 1
           done
           curl -sk --http2 https://127.0.0.1:33733/healthz | grep -qx "ok"
-          cookie_hdr="$(curl -sk --http2 -D - -o /dev/null -u "ytv:ci-runtime-pw" https://127.0.0.1:33733/gate)"
+          cookie_hdr="$(curl -sk --http2 -D - -o /dev/null -u "ytv:${rt_pw}" https://127.0.0.1:33733/gate)"
           printf '%s\n' "$cookie_hdr" | grep -qi '^set-cookie: ytvgate='
 
   publish-and-verify-secrets:

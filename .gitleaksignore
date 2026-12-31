@@ -1,0 +1,2 @@
+# False positive on synthetic localhost smoke-test basic-auth string (`ytv:ci-runtime-pw`) in CI workflow commit 78ec874.
+78ec874e35786a32043b9658b9d74d1500cbc49f:.github/workflows/ci.yml:curl-auth-user:148
